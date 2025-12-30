@@ -23,10 +23,13 @@ function loadServerConfig() {
         voice: 'alloy',
         serviceTier: null,
         importToken: null,
-        baseUrl: null
+        baseUrl: null,
+        faviconPath: null
     };
 
     const confFile = path.resolve(process.cwd(), 'server.conf');
+    const confDir = path.dirname(confFile);
+    const faviconPath = path.join(confDir, 'favicon.ico');
     let parsed = {};
     try {
         const text = fs.readFileSync(confFile, 'utf8');
@@ -46,6 +49,7 @@ function loadServerConfig() {
     if (cfg.port) cfg.port = parseInt(cfg.port, 10);
     if (cfg.temperature !== undefined) cfg.temperature = parseFloat(cfg.temperature);
     if (cfg.storiesDir) cfg.storiesDir = path.resolve(cfg.storiesDir);
+    if (fs.existsSync(faviconPath)) cfg.faviconPath = faviconPath;
 
     return cfg;
 }
@@ -54,6 +58,18 @@ function start() {
     const serverConfig = loadServerConfig();
 
     const server = http.createServer(function (req, res) {
+        if (req.url === '/favicon.ico' && serverConfig.faviconPath) {
+            fs.createReadStream(serverConfig.faviconPath)
+                .on('error', function () {
+                    res.statusCode = 500;
+                    res.setHeader('Content-Type', 'text/plain');
+                    res.end('Failed to load favicon');
+                })
+                .pipe(res);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'image/x-icon');
+            return;
+        }
         handleRequest(req, res, serverConfig);
     });
 
