@@ -12,7 +12,7 @@ const STORIES_DIR = path.resolve(process.cwd(), 'stories');
 
 const OUTLINE_PROMPT_FALLBACK = 'You are an assistant that creates a story outline as JSON with the following structure:\n\n- A title for the book\n- A subtitle for the book\n- A short description of the book (2-3 sentences)\n- A list of main characters with their names and one paragraph descriptions of their main traits\n- A numbered list of chapters, each with a title, short description, and a one paragraph detailed description\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use my favorite authors Terry Pratchett, Douglas\nAdams, William Gibson, T. Kingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
 
-const CHAPTER_PROMPT_FALLBACK = 'You are an assistant that expands a chapter description into a full chapter. Keep it vivid and engaging.\n\nExpand the provided chapter title and short description into a coherent chapter of several paragraphs, with sensory\ndetails, character actions, and dialogue where appropriate. Keep the tone consistent with the story idea and avoid\nintroducing unrelated subplots. Just output the text of the chapter.\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use Terry Pratchett, Douglas Adams, William Gibson, T.\nKingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
+const CHAPTER_PROMPT_FALLBACK = 'You are an assistant that expands a chapter description into a full chapter. Keep it vivid and engaging.\n\nExpand the provided chapter title and short description into a coherent chapter, with sensory\ndetails, character actions, and dialogue where appropriate. Keep the tone consistent with the story idea and avoid\nintroducing unrelated subplots. Just output the text of the chapter.\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use Terry Pratchett, Douglas Adams, William Gibson, T.\nKingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
 
 function loadPrompt(filename, fallbackText) {
     const p = path.resolve(__dirname, '..', 'docs', 'prompts', filename);
@@ -1135,10 +1135,11 @@ async function ensureCover(slug, paths, storyConfig, outline) {
         const meta = [
             'Title: ' + (outline.title || storyConfig.title || slug),
             'Subtitle: ' + (outline.subtitle || ''),
-            'Description: ' + (outline.description || ''),
-            'Story idea: ' + (storyConfig.storyIdea || '')
+            'Description: ' + (outline.description || '')
         ].join('\n');
-        const prompt = 'Book cover art, warm pastel colors, gentle illustration. Use the following story info:\n' + meta;
+        const prompt = 'Cover art for a book, warm pastel colors, gentle illustration, no text.' +
+            'Create the image for the book, not an image of the book itself.' +
+            'Use an appropriate image for the following story info:\n' + meta;
         logInfo('Generating cover for story ' + slug);
         const img = await generateImage(prompt, {model: 'dall-e-3', size: '1024x1024'});
         await writeFileAtomic(paths.cover, img);
@@ -1312,9 +1313,23 @@ function buildIndexHtml(slug, config, outline, hasCover) {
         coverHtml = '<img src="/stories/' + safeSlug + '/cover.jpg" alt="Cover" class="img-fluid rounded shadow-sm float-md-end ms-md-3 mb-3" style="max-width:320px; min-width:200px;">';
     }
 
+    var socialMeta = '';
+    if (hasCover) {
+        var coverUrl = '/stories/' + safeSlug + '/cover.jpg';
+        var metaTitle = xmlEscape(config.title || slug);
+        var metaDesc = xmlEscape((outline && (outline.description || outline.subtitle)) || config.storyIdea || '');
+        socialMeta =
+            '<meta property="og:title" content="' + metaTitle + '">' +
+            '<meta property="og:description" content="' + metaDesc + '">' +
+            '<meta property="og:image" content="' + xmlEscape(coverUrl) + '">' +
+            '<meta name="twitter:card" content="summary_large_image">' +
+            '<meta name="twitter:image" content="' + xmlEscape(coverUrl) + '">';
+    }
+
     return '<!doctype html><html lang="en"><head>' +
         '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<title>Story: ' + xmlEscape(config.title || slug) + '</title>' +
+        socialMeta +
         '<link rel="alternate" type="application/rss+xml" title="RSS feed for ' + xmlEscape(config.title || slug) + '" href="/stories/' + safeSlug + '/feed.rss">' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
         '<style>body{background:linear-gradient(135deg,#fdfbfb 0%,#ebedee 100%);} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} .btn-pastel{background-color:#dbeafe;color:#1e3a8a;border:0;} .btn-pastel:hover{background-color:#bfdbfe;color:#1e3a8a;} </style>' +
