@@ -1128,6 +1128,9 @@ async function ensureCover(slug, paths, storyConfig, outline) {
     if (!locked) return {status: 'pending'};
     try {
         await ensureDir(paths.base);
+        if (!outline) {
+            outline = await loadOutline(paths);
+        }
         if (!outline) throw new Error('Outline required for cover generation');
         const meta = [
             'Title: ' + (outline.title || storyConfig.title || slug),
