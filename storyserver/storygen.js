@@ -1250,8 +1250,11 @@ async function servePlaylist(slug, serverConfig) {
     return buildPlaylistResponse(playlistStatus.text);
 }
 
-function buildIndexHtml(slug, config, outline, hasCover) {
+function buildIndexHtml(slug, config, outline, hasCover, baseUrl) {
     var safeSlug = xmlEscape(slug);
+    var base = (baseUrl || '').replace(/\/+$/, '');
+    var coverPath = '/stories/' + safeSlug + '/cover.jpg';
+    var coverUrl = base ? (base + coverPath) : coverPath;
     var chapterSection = '';
     if (outline && outline.chapters && outline.chapters.length) {
         var items = '';
@@ -1310,19 +1313,23 @@ function buildIndexHtml(slug, config, outline, hasCover) {
 
     var coverHtml = '';
     if (hasCover) {
-        coverHtml = '<img src="/stories/' + safeSlug + '/cover.jpg" alt="Cover" class="img-fluid rounded shadow-sm float-md-end ms-md-3 mb-3" style="max-width:320px; min-width:200px;">';
+        coverHtml = '<img src="' + xmlEscape(coverPath) + '" alt="Cover" class="img-fluid rounded shadow-sm float-md-end ms-md-3 mb-3" style="max-width:320px; min-width:200px;">';
     }
 
     var socialMeta = '';
     if (hasCover) {
-        var coverUrl = '/stories/' + safeSlug + '/cover.jpg';
         var metaTitle = xmlEscape(config.title || slug);
         var metaDesc = xmlEscape((outline && (outline.description || outline.subtitle)) || config.storyIdea || '');
+        var pageUrl = base ? (base + '/stories/' + safeSlug + '/index.html') : ('/stories/' + safeSlug + '/index.html');
         socialMeta =
             '<meta property="og:title" content="' + metaTitle + '">' +
             '<meta property="og:description" content="' + metaDesc + '">' +
+            '<meta property="og:type" content="book">' +
             '<meta property="og:image" content="' + xmlEscape(coverUrl) + '">' +
+            '<meta property="og:url" content="' + xmlEscape(pageUrl) + '">' +
             '<meta name="twitter:card" content="summary_large_image">' +
+            '<meta name="twitter:title" content="' + metaTitle + '">' +
+            '<meta name="twitter:description" content="' + metaDesc + '">' +
             '<meta name="twitter:image" content="' + xmlEscape(coverUrl) + '">';
     }
 
@@ -1495,7 +1502,7 @@ async function serveStoryIndex(slug, serverConfig) {
     const coverRes = await ensureCover(slug, paths, storyConfig).catch(function () { return null; });
     const coverReady = coverRes && coverRes.status === 'ready';
     const outline = await loadOutline(paths);
-    const html = buildIndexHtml(slug, storyConfig, outline, coverReady);
+    const html = buildIndexHtml(slug, storyConfig, outline, coverReady, serverConfig.baseUrl);
     return buildHtmlResponse(html);
 }
 
