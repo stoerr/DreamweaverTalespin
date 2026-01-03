@@ -68,6 +68,18 @@ async function handleRequest(req, res, serverConfig) {
         sendResponse(res, result);
         return;
     }
+    if (pathname === '/robots.txt') {
+        if (method !== 'GET') {
+            res.statusCode = 405;
+            res.setHeader('Content-Type', 'text/plain');
+            res.end('Method not allowed');
+            return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/plain');
+        res.end('User-agent: *\nAllow: /\nNoindex: /\n');
+        return;
+    }
 
     const parts = (pathname).split('/').filter(function (p) { return p; });
 
