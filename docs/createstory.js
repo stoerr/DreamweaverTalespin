@@ -280,6 +280,53 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
     return (response || '').trim();
 }
 
+/**
+ * Fetch all model ids the API key can access from OpenAI GET /v1/models.
+ * @param {string} apiKey - OpenAI API key
+ * @returns {Promise<string[]>} - Model ids sorted newest-looking names first
+ */
+async function fetchModelIds(apiKey) {
+    const resp = await fetch('https://api.openai.com/v1/models', {
+        method: 'GET',
+        headers: {'Authorization': `Bearer ${apiKey}`},
+    });
+    if (!resp.ok) {
+        const text = await resp.text();
+        let msg = `Error ${resp.status} : ${resp.statusText}, OpenAI response: ${text}`;
+        try {
+            msg = JSON.parse(text).error?.message || msg;
+        } catch {
+        }
+        throw new Error(msg);
+    }
+    const json = await resp.json();
+    return (json.data || [])
+        .map(m => m.id)
+        .filter(id => typeof id === 'string')
+        .sort((a, b) => b.localeCompare(a, undefined, {numeric: true}));
+}
+
+/**
+ * Chat/reasoning models usable for story generation: drops TTS, transcription, image,
+ * embedding, moderation, realtime, etc.
+ * @param {string} apiKey - OpenAI API key
+ * @returns {Promise<string[]>}
+ */
+async function fetchChatModels(apiKey) {
+    const excluded = /(tts|whisper|transcribe|audio|realtime|image|dall-e|embedding|moderation|search|computer-use|sora|davinci|babbage|codex)/i;
+    const chatLike = /^(gpt-|o\d|chatgpt-)/i;
+    return (await fetchModelIds(apiKey)).filter(id => chatLike.test(id) && !excluded.test(id));
+}
+
+/**
+ * Text-to-speech models (ids containing "tts").
+ * @param {string} apiKey - OpenAI API key
+ * @returns {Promise<string[]>}
+ */
+async function fetchTTSModels(apiKey) {
+    return (await fetchModelIds(apiKey)).filter(id => /tts/i.test(id));
+}
+
 // Export functions for use in app.js
 window.StoryGenerator = {
     callOpenAI,
@@ -287,4 +334,6 @@ window.StoryGenerator = {
     getLanguageInstruction,
     generateOutline,
     generateChapter,
+    fetchChatModels,
+    fetchTTSModels,
 };
