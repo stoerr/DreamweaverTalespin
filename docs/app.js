@@ -401,6 +401,36 @@ function updatePlayButtonState() {
     playBtn.disabled = !!isGenerating || openaiPlaying;
 }
 
+// Replace a <select>'s options with ids from the OpenAI models API.
+// The stored or currently selected value is kept (added as "(not in list)" if OpenAI doesn't list it).
+// On failure the built-in options stay in place.
+async function populateModelSelect(select, loadIds, apiKey, storedValue, preferredDefault, label) {
+    if (!select || !apiKey || typeof loadIds !== 'function') return;
+    try {
+        const ids = await loadIds(apiKey);
+        if (ids.length === 0) return;
+        const current = storedValue || select.value || '';
+        select.innerHTML = '';
+        ids.forEach(id => {
+            const opt = document.createElement('option');
+            opt.value = id;
+            opt.textContent = id;
+            select.appendChild(opt);
+        });
+        if (current && !ids.includes(current)) {
+            const opt = document.createElement('option');
+            opt.value = current;
+            opt.textContent = `${current} (not in list)`;
+            select.insertBefore(opt, select.firstChild);
+        }
+        select.value = current || (ids.includes(preferredDefault) ? preferredDefault : ids[0]);
+        logActivity(`Loaded ${ids.length} ${label} from OpenAI`);
+    } catch (e) {
+        console.warn(`Could not load ${label}:`, e);
+        logActivity(`Could not load ${label}, using built-in list: ${e.message}`);
+    }
+}
+
 // Prompt for API key if not present; load default prompts; populate voices & languages
 window.addEventListener('DOMContentLoaded', async () => {
     let apiKey = getApiKey();
@@ -426,6 +456,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     } catch (e) {
         console.warn('Could not restore model selection:', e);
     }
+
+    // Load the model list from OpenAI (keeps the static options as fallback on failure)
+    await populateModelSelect(modelSelect, window.StoryGenerator?.fetchChatModels, apiKey,
+        localStorage.getItem(MODEL_STORAGE), 'gpt-5.1', 'chat models');
 
     // Save model selection on change
     if (modelSelect) {
@@ -482,6 +516,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     } catch (e) {
         console.warn('Could not restore OpenAI TTS selection:', e);
     }
+
+    // Load the TTS model list from OpenAI (keeps the static options as fallback on failure)
+    await populateModelSelect(openaiTTSModelSelect, window.StoryGenerator?.fetchTTSModels, apiKey,
+        localStorage.getItem(OPENAI_TTS_MODEL_STORAGE), 'tts-1-hd', 'TTS models');
 
     // Populate examples dropdown
     if (storyExamplesSelect) {
@@ -1187,6 +1225,7 @@ async function generateChapter(idx, foreground = true, options = {}) {
             generatingChapterIndex = null;
             chapterGenerationPromise = null;
             updatePlayButtonState();
+            runQueuedPrefetch();
         }
     })();
 
@@ -1241,14 +1280,6 @@ playBtn.addEventListener('click', async () => {
     }
 
     speakChapter(playingIndex);
-    const nextIdx = playingIndex + 1;
-    if (nextIdx < outline.length && !outline[nextIdx].chapterText) {
-        logActivity(`🔄 Starting background generation for chapter ${nextIdx + 1}`);
-        generateChapter(nextIdx, false).catch(err => {
-            console.error('Background generation failed', err);
-            logError(`Background generation of chapter ${nextIdx + 1} failed`, err);
-        });
-    }
 });
 
 // Continue button - resume from saved reading position
@@ -1314,14 +1345,6 @@ continueBtn.addEventListener('click', async () => {
     }
 
     speakChapter(playingIndex, savedPosition.char);
-    const nextIdx = playingIndex + 1;
-    if (nextIdx < outline.length && !outline[nextIdx].chapterText) {
-        logActivity(`🔄 Starting background generation for chapter ${nextIdx + 1}`);
-        generateChapter(nextIdx, false).catch(err => {
-            console.error('Background generation failed', err);
-            logError(`Background generation of chapter ${nextIdx + 1} failed`, err);
-        });
-    }
 });
 
 pauseBtn.addEventListener('click', () => {
@@ -1650,6 +1673,36 @@ function speakChapter(idx, startChar = 0) {
     return speakChapterWithOpenAI(idx, startChar);
 }
 
+// Holds the one chapter index to prefetch once the current generation finishes (latest request wins)
+let queuedPrefetchIndex = null;
+
+function startBackgroundGenerationAfter(idx) {
+    const nextIdx = idx + 1;
+    if (nextIdx >= outline.length || outline[nextIdx].chapterText) return;
+    if (isGenerating) {
+        queuedPrefetchIndex = nextIdx;
+        logActivity(`⏳ Chapter ${nextIdx + 1} queued for background generation`);
+        return;
+    }
+    logActivity(`🔄 Starting background generation for chapter ${nextIdx + 1}`);
+    generateChapter(nextIdx, false).catch(err => {
+        console.error('Background generation failed', err);
+        logError(`Background generation of chapter ${nextIdx + 1} failed`, err);
+    });
+}
+
+function runQueuedPrefetch() {
+    const idx = queuedPrefetchIndex;
+    queuedPrefetchIndex = null;
+    if (idx === null) return;
+    // Defer so we don't re-enter generateChapter from inside its own finally block
+    setTimeout(() => {
+        if (idx < outline.length && !outline[idx].chapterText) {
+            startBackgroundGenerationAfter(idx - 1);
+        }
+    }, 0);
+}
+
 async function speakChapterWithOpenAI(idx, startChar = 0) {
     const item = outline[idx];
     if (!item || !item.chapterText) return;
@@ -1689,6 +1742,9 @@ async function speakChapterWithOpenAI(idx, startChar = 0) {
     const voice = (openaiVoiceSelect && openaiVoiceSelect.value) || 'alloy';
     const instructions = getCurrentVoiceInstructions();
     const ttsModel = (openaiTTSModelSelect && openaiTTSModelSelect.value) || 'tts-1-hd'; // allow tts-1 selection equally
+
+    // Generate the following chapter while this one is being read (also covers autoplay chaining)
+    startBackgroundGenerationAfter(idx);
 
     try {
         const startParagraphIdx = findParagraphIndexByChar(paragraphs, normalizedStart);
