@@ -259,7 +259,8 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
     // Add prior chapters as context
     for (const prev of priorChapters) {
         if (!prev) continue;
-        const prevUser = `Chapter: ${prev.title}\nDescription: ${prev.description}`;
+        let prevUser = `Chapter: ${prev.title}\nDescription: ${prev.description}`;
+        if (prev.details) prevUser += `\nDetails: ${prev.details}`;
         messages.push({role: 'user', content: prevUser});
         if (prev.chapterText) {
             messages.push({role: 'assistant', content: prev.chapterText});
