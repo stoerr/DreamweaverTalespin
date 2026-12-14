@@ -10,7 +10,8 @@ const STORY_PROMPT_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.story
 const OPENAI_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaivoice';
 const OPENAI_INSTRUCTIONS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaiinstructions';
 const OPENAI_TTS_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaimodel';
-const MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.model';
+const MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.model'; // chapter model (legacy key kept)
+const OUTLINE_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.outlinemodel';
 // Store the complete story state (outline, chapters, metadata)
 const STORY_STATE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.storystate';
 // Store settings (autoplay, language, system prompts)
@@ -19,7 +20,8 @@ const SETTINGS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.settings'
 const READING_POSITION_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.readingposition';
 
 // DOM elements
-const modelSelect = document.getElementById('model-select');
+const outlineModelSelect = document.getElementById('outline-model-select');
+const chapterModelSelect = document.getElementById('chapter-model-select');
 const outlineSystemPromptInput = document.getElementById('outline-system-prompt');
 const chapterSystemPromptInput = document.getElementById('chapter-system-prompt');
 const storyPromptInput = document.getElementById('story-prompt');
@@ -447,31 +449,36 @@ window.addEventListener('DOMContentLoaded', async () => {
     // Load saved settings
     loadSettings();
 
-    // Restore model selection
+    // Restore model selections (outline and chapter)
     try {
-        const storedModel = localStorage.getItem(MODEL_STORAGE);
-        if (storedModel && modelSelect) {
-            modelSelect.value = storedModel;
-        }
+        const storedOutlineModel = localStorage.getItem(OUTLINE_MODEL_STORAGE);
+        if (storedOutlineModel && outlineModelSelect) outlineModelSelect.value = storedOutlineModel;
+        const storedChapterModel = localStorage.getItem(MODEL_STORAGE);
+        if (storedChapterModel && chapterModelSelect) chapterModelSelect.value = storedChapterModel;
     } catch (e) {
         console.warn('Could not restore model selection:', e);
     }
 
-    // Load the model list from OpenAI (keeps the static options as fallback on failure)
-    await populateModelSelect(modelSelect, window.StoryGenerator?.fetchChatModels, apiKey,
-        localStorage.getItem(MODEL_STORAGE), 'gpt-5.1', 'chat models');
+    // Load the model lists from OpenAI (keeps the static options as fallback on failure)
+    await populateModelSelect(outlineModelSelect, window.StoryGenerator?.fetchChatModels, apiKey,
+        localStorage.getItem(OUTLINE_MODEL_STORAGE), 'gpt-6.3-astra', 'chat models');
+    await populateModelSelect(chapterModelSelect, window.StoryGenerator?.fetchChatModels, apiKey,
+        localStorage.getItem(MODEL_STORAGE), 'gpt-6.2-sol', 'chat models');
 
-    // Save model selection on change
-    if (modelSelect) {
-        modelSelect.addEventListener('change', () => {
+    // Save model selections on change
+    const bindModelSave = (select, storageKey, name) => {
+        if (!select) return;
+        select.addEventListener('change', () => {
             try {
-                localStorage.setItem(MODEL_STORAGE, modelSelect.value || '');
-                logActivity(`Model changed to: ${modelSelect.value}`);
+                localStorage.setItem(storageKey, select.value || '');
+                logActivity(`${name} model changed to: ${select.value}`);
             } catch (e) {
                 console.warn('Could not save model selection:', e);
             }
         });
-    }
+    };
+    bindModelSave(outlineModelSelect, OUTLINE_MODEL_STORAGE, 'Outline');
+    bindModelSave(chapterModelSelect, MODEL_STORAGE, 'Chapter');
 
     // Load default system prompts from files
     try {
@@ -905,7 +912,7 @@ async function generateOutline(foreground = true) {
     generateOutlineBtn.disabled = true;
     if (foreground) showMessageInChapterContainer('<div class="d-flex align-items-center"><strong>Generating outline…</strong><div class="spinner-border ms-3" role="status" aria-hidden="true"></div></div>');
 
-    const selectedModel = (modelSelect && modelSelect.value) || 'gpt-5.1';
+    const selectedModel = (outlineModelSelect && outlineModelSelect.value) || 'gpt-6.3-astra';
     logActivity(`🎬 Starting outline generation with model: ${selectedModel}`);
 
     try {
@@ -1033,6 +1040,8 @@ function selectOutlineIndex(idx) {
         // Use word wrapping for highlighting support
         const wrappedText = wrapTextForHighlighting(item.chapterText, idx);
         showMessageInChapterContainer(`<h4>${escapeHtml(item.title)}</h4><div id="chapter-text">${wrappedText}</div>`);
+        // A chapter is displayed: generate the next one in the background if it doesn't exist yet
+        if (!isGeneratingWholeStory) startBackgroundGenerationAfter(idx);
     } else {
         showMessageInChapterContainer(`<h4>${escapeHtml(item.title)}</h4><div class="placeholder">No chapter generated yet. Click "Generate Selected Chapter".</div><p class="small text-muted">${escapeHtml(item.description)}</p>`);
     }
@@ -1173,7 +1182,7 @@ async function generateChapter(idx, foreground = true, options = {}) {
         let systemPrompt = (chapterSystemPromptInput.value || '').trim();
         if (!systemPrompt) systemPrompt = 'You are an assistant that expands a chapter description into a full chapter. Keep it vivid and engaging.';
 
-        const selectedModel = (modelSelect && modelSelect.value) || 'gpt-5.1';
+        const selectedModel = (chapterModelSelect && chapterModelSelect.value) || 'gpt-6.2-sol';
         const mode = foreground ? 'foreground' : 'background';
         logActivity(`📝 Starting chapter generation (${mode}): ${idx + 1}. "${item.title}" with model: ${selectedModel}`);
 
@@ -1211,7 +1220,7 @@ async function generateChapter(idx, foreground = true, options = {}) {
 
             item.chapterText = resp;
 
-            if (selectedIndex === idx) selectOutlineIndex(idx);
+            if (selectedIndex === idx) selectOutlineIndex(idx); // also queues prefetch of the next chapter
             logActivity(`✅ Chapter ${idx + 1} generated successfully (${mode}): "${item.title}"`);
             saveStoryState(); // Save after successful generation
             return resp;
@@ -1509,7 +1518,8 @@ function buildStoryExportPayload() {
         outlineSystemPrompt: outlineSystemPromptInput ? outlineSystemPromptInput.value : undefined,
         chapterSystemPrompt: chapterSystemPromptInput ? chapterSystemPromptInput.value : undefined,
         storyPrompt: storyPromptInput ? storyPromptInput.value : undefined,
-        model: modelSelect ? modelSelect.value : undefined,
+        outlineModel: outlineModelSelect ? outlineModelSelect.value : undefined,
+        chapterModel: chapterModelSelect ? chapterModelSelect.value : undefined,
         openaiVoice: openaiVoiceSelect ? openaiVoiceSelect.value : undefined,
         openaiInstructions: getCurrentVoiceInstructions(),
         openaiTTSModel: openaiTTSModelSelect ? openaiTTSModelSelect.value : undefined
@@ -1586,13 +1596,20 @@ function applyImportedSettings(importedSettings) {
         return [];
     }
 
+    // Older exports have a single 'model' used for both steps
+    if ('model' in importedSettings) {
+        if (!('outlineModel' in importedSettings)) importedSettings.outlineModel = importedSettings.model;
+        if (!('chapterModel' in importedSettings)) importedSettings.chapterModel = importedSettings.model;
+    }
+
     const expectedKeys = [
         'autoplay',
         'language',
         'outlineSystemPrompt',
         'chapterSystemPrompt',
         'storyPrompt',
-        'model',
+        'outlineModel',
+        'chapterModel',
         'openaiVoice',
         'openaiInstructions',
         'openaiTTSModel'
@@ -1618,10 +1635,17 @@ function applyImportedSettings(importedSettings) {
         } catch (e) {
         }
     }
-    if ('model' in importedSettings && modelSelect) {
-        applySelectValueWithWarning(modelSelect, importedSettings.model, 'model');
+    if ('outlineModel' in importedSettings && outlineModelSelect) {
+        applySelectValueWithWarning(outlineModelSelect, importedSettings.outlineModel, 'outline model');
         try {
-            localStorage.setItem(MODEL_STORAGE, modelSelect.value || '');
+            localStorage.setItem(OUTLINE_MODEL_STORAGE, outlineModelSelect.value || '');
+        } catch (e) {
+        }
+    }
+    if ('chapterModel' in importedSettings && chapterModelSelect) {
+        applySelectValueWithWarning(chapterModelSelect, importedSettings.chapterModel, 'chapter model');
+        try {
+            localStorage.setItem(MODEL_STORAGE, chapterModelSelect.value || '');
         } catch (e) {
         }
     }
