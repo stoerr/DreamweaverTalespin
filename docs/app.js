@@ -1122,7 +1122,7 @@ if (generateWholeStoryBtn) {
 
         try {
             for (const idx of chaptersToGenerate) {
-                await generateChapter(idx, true, {serviceTierOverride: 'flex'});
+                await generateChapter(idx, true);
             }
             logActivity('🎉 Whole story generation completed');
         } catch (err) {
@@ -1202,10 +1202,6 @@ async function generateChapter(idx, foreground = true, options = {}) {
                 characters: storyCharacters
             };
 
-            const serviceTier = Object.prototype.hasOwnProperty.call(options, 'serviceTierOverride')
-                ? options.serviceTierOverride
-                : (foreground ? null : 'flex');
-
             const resp = await window.StoryGenerator.generateChapter(
                 apiKey,
                 item,
@@ -1214,8 +1210,7 @@ async function generateChapter(idx, foreground = true, options = {}) {
                 storyPrompt,
                 languageCode,
                 bookMetadata,
-                selectedModel,
-                serviceTier
+                selectedModel
             );
 
             item.chapterText = resp;
