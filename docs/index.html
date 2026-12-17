@@ -127,7 +127,7 @@
                                 </div>
                                 <div class="d-flex flex-wrap gap-2">
                                     <button id="copy-story-btn" class="btn btn-outline-secondary" title="Copy the whole story to the clipboard">Copy Whole Story</button>
-                                    <button id="export-story-btn" class="btn btn-outline-primary" title="Export the story data to a file">Export Story Data</button>
+                                    <button id="export-story-btn" class="btn btn-outline-primary" title="Copy the story data as JSON to the clipboard">Export Story Data</button>
                                     <button id="import-story-btn" class="btn btn-outline-primary" title="Import story data from a file">Import Story Data</button>
                                     <button id="download-chapter-mp3" class="btn btn-outline-success d-none" type="button" title="Download the chapter as an MP3 file">Download MP3</button>
                                 </div>
@@ -182,16 +182,17 @@
                         <div id="chat-log" class="chat-log"></div>
                         <form id="chat-form">
                             <textarea id="chat-input" class="form-control" rows="1" data-no-autoresize
-                                      title="Type your question about the story"
-                                      placeholder="your question about the story"></textarea>
-                            <div class="mt-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="chat-include-texts">
-                                    <label class="form-check-label" for="chat-include-texts">Include chapter texts</label>
-                                </div>
-                                <div class="d-flex gap-2">
-                                    <button id="chat-abort" class="btn btn-outline-danger" type="button" disabled title="Abort the chat request in progress">Abort</button>
-                                    <button id="chat-submit" class="btn btn-primary" type="submit" title="Send your question about the story">Submit</button>
+                                      title="Type your request for the story"
+                                      placeholder="your request for the story"></textarea>
+                            <div class="mt-2 d-flex align-items-center gap-2">
+                                <button id="chat-submit" class="btn btn-primary" type="submit" title="Send your request for the story">Submit</button>
+                                <button id="chat-abort" class="btn btn-outline-danger" type="button" disabled title="Abort the chat request in progress">Abort</button>
+                                <button id="chat-clear" class="btn btn-outline-secondary" type="button" title="Clear the chat log">Clear</button>
+                                <div class="d-flex align-items-center ms-2 flex-shrink-0 text-nowrap">
+                                    <input class="form-check-input m-0" type="checkbox" id="chat-include-texts"
+                                           title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">
+                                    <label class="form-check-label ms-2 mb-0 lh-1" for="chat-include-texts"
+                                           title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">Include chapter texts</label>
                                 </div>
                             </div>
                         </form>
@@ -239,6 +240,18 @@
                 </div>
             </div>
         </div>
+        <dialog id="import-dialog" style="width: min(90vw, 700px);">
+            <form method="dialog">
+                <label for="import-dialog-text" class="form-label">Paste the JSON created by "Export Story Data"</label>
+                <textarea id="import-dialog-text" class="form-control" rows="12" data-no-autoresize
+                          title="Paste the story data JSON here" spellcheck="false"
+                          style="font-family: monospace; font-size: 0.85rem;"></textarea>
+                <div class="mt-3 d-flex justify-content-start gap-2">
+                    <button id="import-dialog-ok" value="ok" class="btn btn-primary" title="Import the pasted story data">Import</button>
+                    <button value="cancel" class="btn btn-outline-secondary" title="Close without importing">Cancel</button>
+                </div>
+            </form>
+        </dialog>
     </main>
 
     <footer class="mt-4 text-center text-muted">Powered by OpenAI &middot; Client-side only</footer>
