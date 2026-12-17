@@ -628,11 +628,18 @@ window.addEventListener('DOMContentLoaded', async () => {
         setupTextareaAutoResize();
     } catch (e) { /* non-fatal */
     }
+
+    try {
+        setupChat();
+    } catch (e) {
+        logError('Chat setup failed', e);
+    }
 });
 
 // Expand a textarea to 10 rows on focus and restore original rows on blur
+// (textareas with data-no-autoresize, like the chat input, are handled separately)
 function setupTextareaAutoResize() {
-    const areas = Array.from(document.querySelectorAll('textarea'));
+    const areas = Array.from(document.querySelectorAll('textarea:not([data-no-autoresize])'));
     areas.forEach(area => {
         // store original rows (as number)
         const orig = parseInt(area.getAttribute('rows') || area.rows || 3, 10) || 3;
@@ -651,6 +658,154 @@ function setupTextareaAutoResize() {
             } catch (e) {
             }
         });
+    });
+}
+
+// Chat: the input textarea grows to 5 rows on focus and shrinks to its text length on blur
+let chatBusy = false;
+let chatController = null;
+
+function fitChatInputToText(area) {
+    area.rows = 1;
+    const style = getComputedStyle(area);
+    const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const lines = Math.ceil((area.scrollHeight - padding) / lineHeight);
+    area.rows = Math.max(1, lines);
+}
+
+// Outline as passed to the model by the faked get_story_outline tool call (chapter texts only if requested)
+function buildOutlineToolOutput(includeChapterTexts = false) {
+    return {
+        title: storyTitle || null,
+        subtitle: storySubtitle || null,
+        description: storyDescription || null,
+        characters: storyCharacters || null,
+        chapters: outline.map(ch => ({
+            chaptertitle: ch.title,
+            chaptershortdescription: ch.description,
+            chapterdetails: ch.details,
+            ...(includeChapterTexts ? {chaptertext: ch.chapterText || null} : {})
+        }))
+    };
+}
+
+// Appends a chat message and returns its text element (so it can be filled in later)
+function appendChatMessage(role, text, {pending = false} = {}) {
+    const log = document.getElementById('chat-log');
+    if (!log) return null;
+    const msg = document.createElement('div');
+    msg.className = 'chat-msg';
+    const roleEl = document.createElement('div');
+    roleEl.className = 'chat-msg-role';
+    roleEl.textContent = role === 'user' ? 'You' : 'Assistant';
+    const textEl = document.createElement('div');
+    textEl.textContent = text;
+    msg.appendChild(roleEl);
+    msg.appendChild(textEl);
+    if (pending) {
+        const spinner = document.createElement('div');
+        spinner.className = 'spinner-border spinner-border-sm';
+        spinner.setAttribute('role', 'status');
+        spinner.setAttribute('aria-label', 'Waiting for reply');
+        textEl.after(spinner);
+        msg.dataset.pending = 'true';
+    }
+    log.appendChild(msg);
+    log.scrollTop = log.scrollHeight;
+    return {msg, textEl};
+}
+
+// Replaces the pending assistant message's spinner with the final text
+function finishChatMessage(entry, text) {
+    if (!entry) return;
+    entry.textEl.textContent = text;
+    entry.msg.querySelector('.spinner-border')?.remove();
+    delete entry.msg.dataset.pending;
+    const log = document.getElementById('chat-log');
+    if (log) log.scrollTop = log.scrollHeight;
+}
+
+function setupChat() {
+    const form = document.getElementById('chat-form');
+    const input = document.getElementById('chat-input');
+    const submitBtn = document.getElementById('chat-submit');
+    const abortBtn = document.getElementById('chat-abort');
+    const includeTextsBox = document.getElementById('chat-include-texts');
+    if (!form || !input) return;
+
+    input.addEventListener('focus', () => {
+        input.rows = 5;
+    });
+    input.addEventListener('blur', () => fitChatInputToText(input));
+    fitChatInputToText(input);
+
+    // Enter submits, Shift+Enter inserts a newline
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            form.requestSubmit();
+        }
+    });
+
+    abortBtn?.addEventListener('click', () => {
+        chatController?.abort();
+    });
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const message = input.value.trim();
+        if (!message || chatBusy) return;
+
+        let apiKey = getApiKey();
+        if (!apiKey) {
+            apiKey = prompt('Please enter your OpenAI API key (it will be stored in your browser):');
+            if (!apiKey) {
+                logActivity('Chat cancelled: no API key provided');
+                return;
+            }
+            setApiKey(apiKey);
+        }
+
+        const includeChapterTexts = !!includeTextsBox?.checked;
+        chatBusy = true;
+        chatController = new AbortController();
+        input.disabled = true;
+        if (submitBtn) submitBtn.disabled = true;
+        if (abortBtn) abortBtn.disabled = false;
+        appendChatMessage('user', message);
+        const pendingReply = appendChatMessage('assistant', '', {pending: true});
+        input.value = '';
+        fitChatInputToText(input);
+        logActivity('💬 Sending chat message');
+
+        try {
+            const reply = await window.StoryGenerator.chatAboutStory(
+                apiKey,
+                buildOutlineToolOutput(includeChapterTexts),
+                message,
+                getLanguageCode(),
+                // Chapter model when chapter texts are included, outline model otherwise
+                (includeChapterTexts ? chapterModelSelect?.value : outlineModelSelect?.value) || null,
+                {signal: chatController.signal, includeChapterTexts}
+            );
+            finishChatMessage(pendingReply, reply);
+            logActivity('💬 Chat reply received');
+        } catch (e) {
+            if (e?.name === 'AbortError') {
+                finishChatMessage(pendingReply, 'Aborted');
+                logActivity('💬 Chat request aborted');
+            } else {
+                finishChatMessage(pendingReply, `Error: ${e.message || String(e)}`);
+                logError('Chat request failed', e);
+            }
+        } finally {
+            chatController = null;
+            chatBusy = false;
+            input.disabled = false;
+            if (submitBtn) submitBtn.disabled = false;
+            if (abortBtn) abortBtn.disabled = true;
+        }
     });
 }
 
@@ -1017,10 +1172,8 @@ function renderOutline() {
         el.type = 'button';
         el.className = 'list-group-item list-group-item-action';
         el.innerHTML = `<strong>${idx + 1}. ${escapeHtml(item.title)}</strong><div class="small text-muted">${escapeHtml(item.description)}</div>`;
-        // Add chapter details as hover tooltip if available
-        if (item.details) {
-            el.title = item.details;
-        }
+        // Chapter details as hover tooltip, falling back to the chapter title
+        el.title = item.details || `Select chapter ${idx + 1}: ${item.title}`;
         el.addEventListener('click', () => selectOutlineIndex(idx));
         outlineList.appendChild(el);
     });

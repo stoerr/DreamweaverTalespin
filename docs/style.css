@@ -231,6 +231,35 @@ footer {
     border-radius: 4px;
 }
 
+/* Chat */
+.chat-log {
+    background: #f9f9f9;
+    border-radius: 8px;
+    padding: 10px;
+    margin-bottom: 10px;
+    max-height: 320px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    font-size: 0.95rem;
+}
+
+.chat-msg {
+    margin-bottom: 10px;
+}
+
+.chat-msg-role {
+    font-weight: 600;
+    font-size: 0.85em;
+    color: #667eea;
+}
+
+#chat-input {
+    min-height: 0;
+    font-size: 0.95rem;
+    resize: vertical;
+}
+
 @media (max-width: 768px) {
     body {
         padding: 0;

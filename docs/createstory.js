@@ -323,13 +323,123 @@ async function fetchTTSModels(apiKey) {
     return (await fetchModelIds(apiKey)).filter(id => /tts/i.test(id));
 }
 
+const STORY_OUTLINE_TOOL_NAME = 'get_story_outline';
+
+// Empty for now: no system message is sent. Set this to a non-empty string to send one
+// (the language instruction is appended to it).
+const CHAT_SYSTEM_PROMPT = '';
+
+/**
+ * Call OpenAI Responses API (POST /v1/responses)
+ * @param {string} apiKey - OpenAI API key
+ * @param {Object} body - Request body for the Responses API
+ * @param {Object} opts - Optional {signal: AbortSignal}
+ * @returns {Promise<Object>} - Parsed JSON response
+ */
+async function callOpenAIResponses(apiKey, body, opts = {}) {
+    const request = {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: opts.signal,
+    };
+    const resp = await fetch('https://api.openai.com/v1/responses', request);
+
+    if (!resp.ok) {
+        const text = await resp.text();
+        let msg = `Error ${resp.status} : ${resp.statusText}, OpenAI response: ${text}`;
+        try {
+            const json = JSON.parse(text);
+            msg = json.error?.message || msg;
+        } catch {
+        }
+        console.error('OpenAI Responses API error', msg, resp, request);
+        throw new Error(msg);
+    }
+
+    const json = await resp.json();
+    console.log('AI responses call', body, json);
+    return json;
+}
+
+/**
+ * Extract the output text from a Responses API result.
+ * @param {Object} json - Parsed Responses API result
+ * @returns {string}
+ */
+function extractResponsesText(json) {
+    if (typeof json.output_text === 'string') return json.output_text;
+    const parts = [];
+    for (const item of json.output || []) {
+        if (item.type !== 'message') continue;
+        for (const c of item.content || []) {
+            if (c.type === 'output_text' && typeof c.text === 'string') parts.push(c.text);
+        }
+    }
+    return parts.join('');
+}
+
+/**
+ * Answer one user message about the story. Each call is stateless: the request contains a
+ * faked get_story_outline function call with its result (the outline without chapter texts),
+ * followed by the user message.
+ * @param {string} apiKey - OpenAI API key
+ * @param {Object} outlineToolOutput - Outline object returned by the faked tool call
+ * @param {string} userMessage - The user's message
+ * @param {string|null} languageCode - Optional language code
+ * @param {string|null} model - Optional model name (defaults to defaultmodel)
+ * @param {Object} opts - Optional {signal: AbortSignal, includeChapterTexts: boolean}
+ * @returns {Promise<string>} - Assistant reply text
+ */
+async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCode = null, model = null, opts = {}) {
+    const callId = 'call_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    const langInstr = getLanguageInstruction(languageCode);
+    const description = opts.includeChapterTexts
+        ? 'Returns the current story outline (title, subtitle, description, characters and the chapter titles, short descriptions, details and the chapter texts generated so far).'
+        : 'Returns the current story outline (title, subtitle, description, characters and the chapter titles, short descriptions and details). Chapter texts are not included.';
+
+    const systemMessage = CHAT_SYSTEM_PROMPT
+        ? CHAT_SYSTEM_PROMPT + (langInstr ? '\n\n' + langInstr : '')
+        : '';
+
+    const body = {
+        model: model || defaultmodel,
+        // Omitted entirely when there is no system message
+        ...(systemMessage ? {instructions: systemMessage} : {}),
+        input: [
+            {type: 'function_call', call_id: callId, name: STORY_OUTLINE_TOOL_NAME, arguments: '{}'},
+            {type: 'function_call_output', call_id: callId, output: JSON.stringify(outlineToolOutput)},
+            {role: 'user', content: userMessage},
+        ],
+        tools: [{
+            type: 'function',
+            name: STORY_OUTLINE_TOOL_NAME,
+            description: description,
+            parameters: {type: 'object', properties: {}, additionalProperties: false},
+            strict: true,
+        }],
+        tool_choice: 'none',
+        store: false,
+    };
+
+    const json = await callOpenAIResponses(apiKey, body, {signal: opts.signal});
+    const text = extractResponsesText(json);
+    if (!text) throw new Error('Invalid response from OpenAI');
+    return text.trim();
+}
+
 // Export functions for use in app.js
 window.StoryGenerator = {
     callOpenAI,
+    callOpenAIResponses,
     parseOutline,
     getLanguageInstruction,
     generateOutline,
     generateChapter,
+    chatAboutStory,
     fetchChatModels,
     fetchTTSModels,
 };
