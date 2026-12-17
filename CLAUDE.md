@@ -30,3 +30,4 @@ Note: `AGENTS.md` refers to `prompts/outline.md` at the root, but the files are 
 ## Conventions
 
 - Plain JavaScript, no bundler, no transpilation. Keep `storyserver/` free of npm dependencies and compatible with Node 12.
+- Every button, textarea, checkbox and its label in `docs/index.html` gets a `title` attribute. Add one to any new control.

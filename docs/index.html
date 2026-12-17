@@ -82,17 +82,18 @@
 
                         <div class="mb-3">
                             <label for="outline-system-prompt" class="form-label">System prompt (outline)</label>
-                            <textarea id="outline-system-prompt" class="form-control" rows="2"></textarea>
+                            <textarea id="outline-system-prompt" class="form-control" rows="2" title="System prompt used when generating the outline"></textarea>
                         </div>
 
                         <div class="mb-3">
                             <label for="chapter-system-prompt" class="form-label">System prompt (chapter)</label>
-                            <textarea id="chapter-system-prompt" class="form-control" rows="2"></textarea>
+                            <textarea id="chapter-system-prompt" class="form-control" rows="2" title="System prompt used when generating chapters"></textarea>
                         </div>
 
                         <div class="mb-3">
                             <label for="story-prompt" class="form-label">Story prompt</label>
                             <textarea id="story-prompt" class="form-control" rows="3"
+                                      title="The story idea the outline is generated from"
                                       placeholder="Enter the story idea (e.g., 'A curious child discovers a hidden city')"></textarea>
                         </div>
 
@@ -105,9 +106,9 @@
                         </div>
 
                         <div class="d-flex gap-2">
-                            <button id="generate-outline" class="btn btn-primary" style="flex: 1;">Generate Outline</button>
-                            <button id="reset-prompts" class="btn btn-outline-secondary" style="flex: 1;">Reset Prompts</button>
-                            <button id="new-story" class="btn btn-outline-primary" style="flex: 1;">New Story</button>
+                            <button id="generate-outline" class="btn btn-primary" style="flex: 1;" title="Generate a story outline from the story prompt">Generate Outline</button>
+                            <button id="reset-prompts" class="btn btn-outline-secondary" style="flex: 1;" title="Reset the system prompts to their defaults">Reset Prompts</button>
+                            <button id="new-story" class="btn btn-outline-primary" style="flex: 1;" title="Start a new story">New Story</button>
                         </div>
 
                     </div>
@@ -119,16 +120,16 @@
                         <div class="mb-3">
                             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
                                 <div class="d-flex flex-wrap gap-2">
-                                    <button id="play-btn" class="btn btn-success">Play</button>
-                                    <button id="continue-btn" class="btn btn-info">Continue</button>
-                                    <button id="pause-btn" class="btn btn-secondary">Pause</button>
-                                    <button id="stop-btn" class="btn btn-danger">Stop</button>
+                                    <button id="play-btn" class="btn btn-success" title="Play the story">Play</button>
+                                    <button id="continue-btn" class="btn btn-info" title="Continue playing with the next chapter">Continue</button>
+                                    <button id="pause-btn" class="btn btn-secondary" title="Pause playback">Pause</button>
+                                    <button id="stop-btn" class="btn btn-danger" title="Stop playback">Stop</button>
                                 </div>
                                 <div class="d-flex flex-wrap gap-2">
-                                    <button id="copy-story-btn" class="btn btn-outline-secondary">Copy Whole Story</button>
-                                    <button id="export-story-btn" class="btn btn-outline-primary">Export Story Data</button>
-                                    <button id="import-story-btn" class="btn btn-outline-primary">Import Story Data</button>
-                                    <button id="download-chapter-mp3" class="btn btn-outline-success d-none" type="button">Download MP3</button>
+                                    <button id="copy-story-btn" class="btn btn-outline-secondary" title="Copy the whole story to the clipboard">Copy Whole Story</button>
+                                    <button id="export-story-btn" class="btn btn-outline-primary" title="Copy the story data as JSON to the clipboard">Export Story Data</button>
+                                    <button id="import-story-btn" class="btn btn-outline-primary" title="Import story data from a file">Import Story Data</button>
+                                    <button id="download-chapter-mp3" class="btn btn-outline-success d-none" type="button" title="Download the chapter as an MP3 file">Download MP3</button>
                                 </div>
                             </div>
                         </div>
@@ -168,10 +169,33 @@
                                 <option value="Speak in a calm, soothing whisper-tone, very softly and slowly, with long gentle pauses between sentences. Convey a restful, dreamy mood, as if telling a quiet bedtime story.">Good night story</option>
                                 <option value="Speak in an animated, warm, and engaging storyteller voice. Use a medium-pace tempo, clear enunciation, lively inflection, occasional dramatic pauses, and convey a tone of friendly intrigue and enjoyment. Use vocal variation to depict emotions, scene changes, or characters' moods.">Story teller</option>
                             </select>
-                            <textarea id="openai-instructions-textarea" class="form-control mt-2 d-none" rows="3" placeholder="Customize voice instructions"></textarea>
+                            <textarea id="openai-instructions-textarea" class="form-control mt-2 d-none" rows="3" placeholder="Customize voice instructions" title="Custom voice instructions for the speech"></textarea>
                         </div>
 
                         <div class="form-text">High quality OpenAI speech (default tts-1-hd). Text limited to ~4096 chars per request.</div>
+                    </div>
+                </div>
+
+                <div class="card mt-3" id="chat-card">
+                    <div class="card-body">
+                        <h5 class="card-title">Chat</h5>
+                        <div id="chat-log" class="chat-log"></div>
+                        <form id="chat-form">
+                            <textarea id="chat-input" class="form-control" rows="1" data-no-autoresize
+                                      title="Type your request for the story"
+                                      placeholder="your request for the story"></textarea>
+                            <div class="mt-2 d-flex align-items-center gap-2">
+                                <button id="chat-submit" class="btn btn-primary" type="submit" title="Send your request for the story">Submit</button>
+                                <button id="chat-abort" class="btn btn-outline-danger" type="button" disabled title="Abort the chat request in progress">Abort</button>
+                                <button id="chat-clear" class="btn btn-outline-secondary" type="button" title="Clear the chat log">Clear</button>
+                                <div class="d-flex align-items-center ms-2 flex-shrink-0 text-nowrap">
+                                    <input class="form-check-input m-0" type="checkbox" id="chat-include-texts"
+                                           title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">
+                                    <label class="form-check-label ms-2 mb-0 lh-1" for="chat-include-texts"
+                                           title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">Include chapter texts</label>
+                                </div>
+                            </div>
+                        </form>
                     </div>
                 </div>
 
@@ -192,12 +216,12 @@
                         <h5 class="card-title">Chapter</h5>
                         <div id="chapter-container" class="story-container">Select a chapter to generate or play.</div>
                         <div class="mt-3 d-flex gap-2 flex-wrap">
-                            <button id="generate-chapter" class="btn btn-outline-primary">Generate Selected Chapter
+                            <button id="generate-chapter" class="btn btn-outline-primary" title="Generate the selected chapter">Generate Selected Chapter
                             </button>
-                            <button id="generate-next-bg" class="btn btn-outline-secondary">Generate Next in
+                            <button id="generate-next-bg" class="btn btn-outline-secondary" title="Generate the next chapter in the background">Generate Next in
                                 Background
                             </button>
-                            <button id="generate-whole-story" class="btn btn-outline-success">Generate Whole Story</button>
+                            <button id="generate-whole-story" class="btn btn-outline-success" title="Generate all chapters of the story">Generate Whole Story</button>
                         </div>
                     </div>
                 </div>
@@ -210,12 +234,24 @@
                 <div class="card">
                     <div class="card-body">
                         <h5 class="card-title">Activity Log</h5>
-                        <textarea id="activity-log" class="form-control" rows="8" readonly style="font-size: 0.85rem; font-family: monospace;"></textarea>
+                        <textarea id="activity-log" class="form-control" rows="8" readonly title="Log of actions, generation steps and errors" style="font-size: 0.85rem; font-family: monospace;"></textarea>
                         <div class="form-text">Logs all actions, generation steps, and errors for debugging.</div>
                     </div>
                 </div>
             </div>
         </div>
+        <dialog id="import-dialog" style="width: min(90vw, 700px);">
+            <form method="dialog">
+                <label for="import-dialog-text" class="form-label">Paste the JSON created by "Export Story Data"</label>
+                <textarea id="import-dialog-text" class="form-control" rows="12" data-no-autoresize
+                          title="Paste the story data JSON here" spellcheck="false"
+                          style="font-family: monospace; font-size: 0.85rem;"></textarea>
+                <div class="mt-3 d-flex justify-content-start gap-2">
+                    <button id="import-dialog-ok" value="ok" class="btn btn-primary" title="Import the pasted story data">Import</button>
+                    <button value="cancel" class="btn btn-outline-secondary" title="Close without importing">Cancel</button>
+                </div>
+            </form>
+        </dialog>
     </main>
 
     <footer class="mt-4 text-center text-muted">Powered by OpenAI &middot; Client-side only</footer>
