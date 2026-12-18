@@ -20,6 +20,7 @@ function loadServerConfig() {
         chatModel: 'gpt-5.1',
         temperature: 1,
         ttsModel: 'tts-1-hd',
+        imageModel: 'gpt-image-2.5-flare',
         voice: 'alloy',
         serviceTier: null,
         importToken: null,

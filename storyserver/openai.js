@@ -103,7 +103,7 @@ async function textToSpeech(text, opts) {
 
 async function generateImage(prompt, opts) {
     const body = {
-        model: (opts && opts.model) || 'gpt-image-1',
+        model: (opts && opts.model) || 'gpt-image-2.5-flare',
         prompt: prompt,
         size: (opts && opts.size) || '1024x1024'
     };

@@ -8,6 +8,7 @@ const DEFAULT_CHAT_MODEL = 'gpt-5.1';
 const DEFAULT_TEMPERATURE = 1;
 const DEFAULT_TTS_MODEL = 'tts-1';
 const DEFAULT_VOICE = 'alloy';
+const DEFAULT_IMAGE_MODEL = 'gpt-image-2.5-flare';
 const STORIES_DIR = path.resolve(process.cwd(), 'stories');
 
 const OUTLINE_PROMPT_FALLBACK = 'You are an assistant that creates a story outline as JSON with the following structure:\n\n- A title for the book\n- A subtitle for the book\n- A short description of the book (2-3 sentences)\n- A list of main characters with their names and one paragraph descriptions of their main traits\n- A numbered list of chapters, each with a title, short description, and a one paragraph detailed description\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use my favorite authors Terry Pratchett, Douglas\nAdams, William Gibson, T. Kingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
@@ -256,6 +257,7 @@ function normalizeStoryConfig(raw, serverConfig) {
         chapterPrompt: config.chapterPrompt || serverConfig.chapterPrompt || DEFAULT_CHAPTER_PROMPT,
         ttsModel: config.ttsModel || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
         voice: config.voice || serverConfig.voice || DEFAULT_VOICE,
+        imageModel: config.imageModel || serverConfig.imageModel || DEFAULT_IMAGE_MODEL,
         ttsInstructions: config.ttsInstructions || '',
         serviceTier: config.serviceTier || config.service_tier || serverConfig.serviceTier || null,
         maxTokens: config.maxTokens || config.max_completion_tokens || null
@@ -611,6 +613,8 @@ async function ensureChapter(index, slug, paths, outline, storyConfig) {
     }
 
     try {
+        // another request may have finished this chapter while we waited for the lock
+        if (await fileExists(file)) return {status: 'ready'};
         logInfo('Generating chapter ' + index + ' for story ' + slug);
         const text = await generateChapterText(index, outline, storyConfig);
         const title = outline.chapters[index - 1].chaptertitle || ('Chapter ' + index);
@@ -653,6 +657,7 @@ async function ensureAudio(index, slug, paths, storyConfig) {
     }
 
     try {
+        if (await fileExists(audioFile)) return {status: 'ready', buffer: await fs.promises.readFile(audioFile)};
         await ensureDir(paths.audioDir);
         const coverRes = await ensureCover(slug, paths, storyConfig).catch(function () { return {status: 'error'}; });
         if (coverRes && coverRes.path) storyConfig.coverPath = coverRes.path;
@@ -1127,6 +1132,7 @@ async function ensureCover(slug, paths, storyConfig, outline) {
     const locked = acquireLock(key);
     if (!locked) return {status: 'pending'};
     try {
+        if (await fileExists(paths.cover)) return {status: 'ready', path: paths.cover};
         await ensureDir(paths.base);
         if (!outline) {
             outline = await loadOutline(paths);
@@ -1141,7 +1147,7 @@ async function ensureCover(slug, paths, storyConfig, outline) {
             'Create the image for the book, not an image of the book itself.' +
             'Use an appropriate image for the following story info:\n' + meta;
         logInfo('Generating cover for story ' + slug);
-        const img = await generateImage(prompt, {model: 'dall-e-3', size: '1024x1024'});
+        const img = await generateImage(prompt, {model: storyConfig.imageModel || DEFAULT_IMAGE_MODEL, size: '1024x1024'});
         await writeFileAtomic(paths.cover, img);
         logInfo('Finished cover for story ' + slug);
         return {status: 'ready', path: paths.cover};
