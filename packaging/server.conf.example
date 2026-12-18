@@ -15,6 +15,8 @@ chatModel=gpt-6.2-sol
 temperature=1
 ttsModel=tts-1
 voice=alloy
+# Model for story cover art (GPT Image 2.5 Flare, the cheapest image model)
+imageModel=gpt-image-2.5-flare
 
 # Shared secret required by bin/uploadstory.sh (leave empty or remove to disable the check)
 importToken=change-me

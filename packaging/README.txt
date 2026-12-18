@@ -29,7 +29,7 @@ Setup
                  "change-me"), the import is rejected with 401 unless the
                  token matches, so change it to your own secret. If empty,
                  no token is checked.
-   - chatModel, ttsModel, voice, temperature: OpenAI settings; defaults are fine.
+   - chatModel, ttsModel, imageModel, voice, temperature: OpenAI settings; defaults are fine.
    - storiesDir  where stories are stored (default ./stories).
 
 4. Export your OpenAI key in the shell that starts the server:

@@ -148,7 +148,7 @@ Responses:
 • GET /stories/{slug}/cover.jpg
 
 Responses:
-• 200 OK + image/jpeg: generated cover art based on the story idea (model gpt-image-1).
+• 200 OK + image/jpeg: generated cover art based on the story idea (model set by imageModel, default gpt-image-2.5-flare).
 • 202 Accepted if generation is in progress.
 • 404 Not Found if {slug} or config.json missing.
 
@@ -217,7 +217,7 @@ Zip archive
 • When /stories/{slug}/audio/{slug}.zip is requested, the server ensures outline, all chapters, and all mp3 files exist, then runs the system “zip” command to package the mp3s (no regeneration if the zip already exists).
 
 Cover art
-• Generated once per story (cover.jpg) using model gpt-image-1 and the story idea as prompt; reused in the story index, MP3 metadata, and available via /stories/{slug}/cover.jpg.
+• Generated once per story (cover.jpg) using model imageModel (default gpt-image-2.5-flare) and the story idea as prompt; reused in the story index, MP3 metadata, and available via /stories/{slug}/cover.jpg.
 
 3.4 RSS (feed.rss)
 

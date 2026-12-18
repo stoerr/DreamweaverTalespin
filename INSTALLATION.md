@@ -91,7 +91,7 @@ The install directory (`~/DreamweaverTalespin` above) contains the program only.
    - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
    - `importToken`: secret checked by `uploadstory.sh`. Change `change-me` to your own value. Empty disables the check.
    - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
-   - `chatModel`, `ttsModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol`. Use a model your API key has access to.
+   - `chatModel`, `ttsModel`, `imageModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol` and `imageModel=gpt-image-2.5-flare` (cover art; the cheapest image model). Use models your API key has access to.
 
 3. Export your OpenAI key in the shell you start the server from:
 
