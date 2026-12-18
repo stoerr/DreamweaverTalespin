@@ -11,7 +11,7 @@ Both end with the same run steps (see [Run the server](#run-the-server)).
 
 - **Node.js 12 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
 - **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
-- For option A only: **Git**, **Java 17** and **Maven 3.6 or newer**.
+- For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
 - For option B only: **curl** and a GitHub token with the `read:packages` scope.
 
 ## A. Build from source
