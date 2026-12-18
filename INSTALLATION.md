@@ -91,6 +91,7 @@ The install directory (`~/DreamweaverTalespin` above) contains the program only.
    - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
    - `importToken`: secret checked by `uploadstory.sh`. Change `change-me` to your own value. Empty disables the check.
    - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
+   - `chatModel`, `ttsModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol`. Use a model your API key has access to.
 
 3. Export your OpenAI key in the shell you start the server from:
 
@@ -110,7 +111,7 @@ Always run the scripts from the working directory (the one containing `server.co
 Check that it is running:
 
 - `logs/dreamweaver.log` should contain `Story server listening on port 3100`.
-- Open <http://localhost:3100/> in a browser (use your port) to see the story list.
+- Open <http://localhost:3100/> in a browser (use your port). It redirects (HTTP 302) to the story list at `/storyindex.html`.
 - The process ID is in `logs/dreamweaver.pid`.
 
 To run in the foreground instead (stop with Ctrl+C):

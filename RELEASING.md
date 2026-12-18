@@ -18,15 +18,53 @@ Each failure point exits with its own code (30–33) so the failing step is iden
 
 ## Testing a release
 
-After the release run, test the published package the way a user gets it (see INSTALLATION.md, "Download the packaged zip"):
+Smoke test the release both from the code and from the published package. Use a fresh `mktemp -d` directory for each step and never reuse a previous one. Export `OPENAI_API_KEY` in the shell first. Do not print its value.
 
-1. Download `DreamweaverTalespin-<version>.zip` from GitHub Packages into a new empty directory and unzip it there.
-2. Start the server from a new empty working directory with a copy of `server.conf.example` and `OPENAI_API_KEY` set.
-3. Check `http://localhost:<port>/` redirects to `/storyindex.html` (HTTP 302, then 200).
-4. Import a small test story with `bin/uploadstory.sh` and check that an outline and at least one chapter generate (`/stories/<slug>/chapters/001.md`). Check the log for ERROR lines.
-5. Stop the server with `bin/stop.sh` and delete the test directories.
+### 1. From the code (tag `v<version>`)
 
-Use a model in `server.conf` that is currently available to the API key; deprecated models fail with HTTP 500 for every generation request.
+1. Export the tag into a new directory and build it (needs Java 17 and Maven 3):
+
+   ```sh
+   SRC=$(mktemp -d) && git archive v<version> | tar -x -C "$SRC"
+   (cd "$SRC" && mvn -B -DskipTests package)
+   ```
+
+2. Unpack the built zip into a new install directory:
+
+   ```sh
+   INST=$(mktemp -d) && unzip -q "$SRC/target/DreamweaverTalespin-<version>.zip" -d "$INST"
+   ```
+
+3. Start the server from a new working directory and run the checks in "Checks" below:
+
+   ```sh
+   WORK=$(mktemp -d) && cd "$WORK" && cp "$INST/server.conf.example" server.conf
+   "$INST/bin/start.sh"
+   ```
+
+### 2. From the GitHub Packages zip
+
+1. Download the zip into a new directory with the token from `gh` (the same path as INSTALLATION.md, option B):
+
+   ```sh
+   PKG=$(mktemp -d) && cd "$PKG"
+   curl -fL -H "Authorization: Bearer $(gh auth token)" -o DreamweaverTalespin-<version>.zip \
+     https://maven.pkg.github.com/stoerr/DreamweaverTalespin/net/stoerr/dreamweavertalespin/dreamweavertalespin/<version>/dreamweavertalespin-<version>.zip
+   ```
+
+   The file must be the same size as the `.zip` built in step 1 (it is the same artifact).
+
+2. Unzip it into a new install directory and start from a new working directory, as above.
+
+### Checks (run for each of the two installs)
+
+1. `curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" http://localhost:<port>/` gives `302 http://localhost:<port>/storyindex.html`, and `curl -s -o /dev/null -w "%{http_code}\n" http://localhost:<port>/storyindex.html` gives `200`.
+2. Create a small story. Use an export JSON with `"version": 1` and `storyState.outline` containing two chapters (`title`, `description`, `details`). Import it with `"$INST/bin/uploadstory.sh" <file> <slug>`, which prints `{"status":"created",...}`.
+3. Fetch `http://localhost:<port>/stories/<slug>/chapters/001.md` (generation takes about 30 to 60 seconds). It must return 200 with non-empty text. Chapter 2 generates in the background.
+4. `grep ' ERROR ' logs/dreamweaver.log` must show no lines. Cover image generation is a separate step; report its result separately.
+5. Stop with `"$INST/bin/stop.sh"` from the working directory, then delete the temp directories with `rm -rf` on those exact paths.
+
+Use a chat model in `server.conf` that the API key can access. The example uses `chatModel=gpt-6.2-sol`. Deprecated or unknown models fail with HTTP 500 for every generation request, and the log shows the model error.
 
 ## Next development version
 
