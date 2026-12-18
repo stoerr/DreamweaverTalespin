@@ -105,9 +105,7 @@ async function generateImage(prompt, opts) {
     const body = {
         model: (opts && opts.model) || 'gpt-image-1',
         prompt: prompt,
-        size: (opts && opts.size) || '1024x1024',
-        response_format: 'b64_json',
-        style: 'vivid'
+        size: (opts && opts.size) || '1024x1024'
     };
     const response = await performRequest('/v1/images/generations', body, false, null);
     const entry = response && response.data && response.data[0];

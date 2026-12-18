@@ -16,6 +16,18 @@ For maintainers. Releases are built and deployed by GitHub Actions. Do not run `
 
 Each failure point exits with its own code (30–33) so the failing step is identifiable from the log.
 
+## Testing a release
+
+After the release run, test the published package the way a user gets it (see INSTALLATION.md, "Download the packaged zip"):
+
+1. Download `DreamweaverTalespin-<version>.zip` from GitHub Packages into a new empty directory and unzip it there.
+2. Start the server from a new empty working directory with a copy of `server.conf.example` and `OPENAI_API_KEY` set.
+3. Check `http://localhost:<port>/` redirects to `/storyindex.html` (HTTP 302, then 200).
+4. Import a small test story with `bin/uploadstory.sh` and check that an outline and at least one chapter generate (`/stories/<slug>/chapters/001.md`). Check the log for ERROR lines.
+5. Stop the server with `bin/stop.sh` and delete the test directories.
+
+Use a model in `server.conf` that is currently available to the API key; deprecated models fail with HTTP 500 for every generation request.
+
 ## Next development version
 
 Run Actions → **Set version** on `develop` with `version` (bare number, e.g. `1.1.0`). On `develop` this goes through a PR; on other branches it commits directly.

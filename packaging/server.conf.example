@@ -11,7 +11,7 @@ baseUrl=http://localhost:3100
 storiesDir=./stories
 
 # OpenAI models and voice settings
-chatModel=gpt-5-nano
+chatModel=gpt-6.2-sol
 temperature=1
 ttsModel=tts-1
 voice=alloy
