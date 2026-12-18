@@ -1,14 +1,15 @@
 name: Release
 
-# Run manually on the branch to release (develop). Maven release plugin:
-# - sets the release version and commits it, tags vX.Y.Z and pushes
-# - deploys the distribution zip to GitHub Packages
-# - sets the next development version and pushes it
+# Run manually on develop. Steps:
+# 1. create branch release/vX.Y.Z from develop
+# 2. release:prepare on it (release commit + tag vX.Y.Z + next SNAPSHOT commit), nothing deployed yet
+# 3. push the branch and the tag, then release:perform deploys the zip to GitHub Packages
+# 4. only if that succeeded: open a PR release/vX.Y.Z -> develop and merge it (merge commit), delete the branch
 on:
   workflow_dispatch:
     inputs:
       releaseVersion:
-        description: 'Release version (empty = plugin default, the SNAPSHOT without -SNAPSHOT)'
+        description: 'Release version (empty = pom version without -SNAPSHOT)'
         required: false
         type: string
       developmentVersion:
@@ -19,13 +20,32 @@ on:
 permissions:
   contents: write
   packages: write
+  pull-requests: write
+
+# Never run two releases at the same time.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      REL_VERSION: ${{ inputs.releaseVersion }}
+      DEV_VERSION: ${{ inputs.developmentVersion }}
+      BRANCH_NAME: ${{ github.ref_name }}
     steps:
       - name: Check out branch
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Only run on develop
+        run: |
+          if [ "$BRANCH_NAME" != "develop" ]; then
+            echo "::error::Run the release on develop, not on $BRANCH_NAME"
+            exit 1
+          fi
 
       - name: Set up JDK 17 and Maven settings for GitHub Packages
         uses: actions/setup-java@v4
@@ -42,13 +62,80 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Release
+      - name: Create release branch and run release:prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          REL_VERSION: ${{ inputs.releaseVersion }}
-          DEV_VERSION: ${{ inputs.developmentVersion }}
         run: |
-          args=(-B -ntp release:prepare release:perform)
-          [ -n "$REL_VERSION" ] && args+=("-DreleaseVersion=$REL_VERSION")
-          [ -n "$DEV_VERSION" ] && args+=("-DdevelopmentVersion=$DEV_VERSION")
+          set -euo pipefail
+          version_re='^[0-9]+(\.[0-9]+)*$'
+          dev_re='^[0-9]+(\.[0-9]+)*(-SNAPSHOT)?$'
+          if [ -n "$REL_VERSION" ]; then
+            VERSION="$REL_VERSION"
+          else
+            VERSION=$(mvn -q -B -ntp -DforceStdout help:evaluate -Dexpression=project.version | sed 's/-SNAPSHOT$//')
+          fi
+          if ! [[ "$VERSION" =~ $version_re ]]; then
+            echo "::error::Release version '$VERSION' is not a plain number like 1.2.3"
+            exit 1
+          fi
+          if [ -n "$DEV_VERSION" ] && ! [[ "$DEV_VERSION" =~ $dev_re ]]; then
+            echo "::error::Development version '$DEV_VERSION' is not a version like 1.2.4-SNAPSHOT"
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          git switch -c "release/v$VERSION"
+          args=(-B -ntp release:prepare "-DreleaseVersion=$VERSION" -DpushChanges=false)
+          if [ -n "$DEV_VERSION" ]; then args+=("-DdevelopmentVersion=$DEV_VERSION"); fi
           mvn "${args[@]}"
+
+      - name: Push release branch and tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git push -u origin "release/v$RELEASE_VERSION"
+          git push origin "v$RELEASE_VERSION"
+
+      - name: release:perform (deploy to GitHub Packages)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mvn -B -ntp release:perform -DlocalCheckout=true
+
+      - name: Remove release branch and tag if the deploy failed
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${RELEASE_VERSION:-}" ]; then
+            echo "No release version was set, nothing to clean up."
+            exit 0
+          fi
+          # Best effort: each ref may or may not exist depending on how far the run got.
+          git push origin --delete "v$RELEASE_VERSION" || echo "Tag v$RELEASE_VERSION not removed (may not exist)."
+          git push origin --delete "release/v$RELEASE_VERSION" || echo "Branch release/v$RELEASE_VERSION not removed (may not exist)."
+          git tag -d "v$RELEASE_VERSION" || true
+
+      - name: Merge release branch into develop via PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin develop
+          if git merge-base --is-ancestor origin/develop HEAD; then
+            echo "develop is an ancestor of the release branch: a fast-forward is possible."
+          else
+            echo "develop has moved since the release branch was created: a merge commit is needed."
+          fi
+          gh pr create --base develop --head "release/v$RELEASE_VERSION" \
+            --title "Release v$RELEASE_VERSION" \
+            --body "Automated release v$RELEASE_VERSION. The tag v$RELEASE_VERSION is on the release commit and the zip is deployed to GitHub Packages."
+          # Mergeability is computed asynchronously; retry briefly right after creation.
+          for attempt in 1 2 3 4 5 6; do
+            if gh pr merge "release/v$RELEASE_VERSION" --merge --delete-branch; then
+              exit 0
+            fi
+            echo "Merge not possible yet (attempt $attempt), waiting."
+            sleep 10
+          done
+          echo "::error::Could not merge the release PR; merge it by hand."
+          exit 1
