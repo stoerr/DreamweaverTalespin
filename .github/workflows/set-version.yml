@@ -1,9 +1,10 @@
 name: Set version
 
 # Run manually on the branch to change. Sets the pom version to the given
-# version with -SNAPSHOT appended (e.g. input 1.2.0 -> 1.2.0-SNAPSHOT),
-# commits it and pushes the branch. Does not tag or deploy; use the Release
-# workflow for that.
+# version with -SNAPSHOT appended (e.g. input 1.2.0 -> 1.2.0-SNAPSHOT).
+# On develop the change goes through a PR (set-version/X -> develop, merged
+# with a merge commit). On any other branch it is committed and pushed
+# directly. Does not tag or deploy; use the Release workflow for that.
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +15,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   set-version:
@@ -33,6 +35,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             echo "::error::Version must be numbers separated by dots, e.g. 1.2.0 (without -SNAPSHOT): '$VERSION'"
@@ -49,5 +52,27 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ "$BRANCH" != "develop" ]; then
+            git commit -am "Set version to $NEW_VERSION"
+            git push origin "HEAD:$BRANCH"
+            exit 0
+          fi
+
+          # On develop the change goes through a PR, like the release.
+          TARGET="set-version/$NEW_VERSION"
+          git switch -c "$TARGET"
           git commit -am "Set version to $NEW_VERSION"
-          git push origin "HEAD:$BRANCH"
+          git push -u origin "$TARGET"
+          gh pr create --base develop --head "$TARGET" \
+            --title "Set version to $NEW_VERSION" \
+            --body "Sets the pom version to $NEW_VERSION."
+          for attempt in 1 2 3 4 5 6; do
+            if gh pr merge "$TARGET" --merge --delete-branch; then
+              exit 0
+            fi
+            echo "Merge not possible yet (attempt $attempt), waiting."
+            sleep 10
+          done
+          echo "::error::Could not merge the version PR; merge it by hand."
+          exit 1
