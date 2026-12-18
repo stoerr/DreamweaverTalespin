@@ -44,7 +44,7 @@ jobs:
         run: |
           if [ "$BRANCH_NAME" != "develop" ]; then
             echo "::error::Run the release on develop, not on $BRANCH_NAME"
-            exit 1
+            exit 30
           fi
 
       - name: Set up JDK 17 and Maven settings for GitHub Packages
@@ -67,6 +67,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          set -vx
           version_re='^[0-9]+(\.[0-9]+)*$'
           dev_re='^[0-9]+(\.[0-9]+)*(-SNAPSHOT)?$'
           if [ -n "$REL_VERSION" ]; then
@@ -76,11 +77,11 @@ jobs:
           fi
           if ! [[ "$VERSION" =~ $version_re ]]; then
             echo "::error::Release version '$VERSION' is not a plain number like 1.2.3"
-            exit 1
+            exit 31
           fi
           if [ -n "$DEV_VERSION" ] && ! [[ "$DEV_VERSION" =~ $dev_re ]]; then
             echo "::error::Development version '$DEV_VERSION' is not a version like 1.2.4-SNAPSHOT"
-            exit 1
+            exit 32
           fi
           echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           git switch -c "release/v$VERSION"
@@ -99,7 +100,9 @@ jobs:
       - name: release:perform (deploy to GitHub Packages)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: mvn -B -ntp release:perform -DlocalCheckout=true
+        run: |
+          set -vx
+          mvn -B -ntp release:perform -DlocalCheckout=true
 
       - name: Remove release branch and tag if the deploy failed
         if: failure()
@@ -138,4 +141,4 @@ jobs:
             sleep 10
           done
           echo "::error::Could not merge the release PR; merge it by hand."
-          exit 1
+          exit 33

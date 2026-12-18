@@ -18,6 +18,11 @@
         <fileSet>
             <directory>${project.basedir}/bin</directory>
             <outputDirectory>bin</outputDirectory>
+            <excludes>
+                <!-- internal tools, not shipped -->
+                <exclude>hpsxsynctoionos.sh</exclude>
+                <exclude>run.sh</exclude>
+            </excludes>
             <fileMode>0755</fileMode>
             <directoryMode>0755</directoryMode>
         </fileSet>
