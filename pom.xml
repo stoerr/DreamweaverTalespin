@@ -13,7 +13,7 @@
 
     <groupId>net.stoerr.dreamweavertalespin</groupId>
     <artifactId>dreamweavertalespin</artifactId>
-    <version>1.0.1-SNAPSHOT</version>
+    <version>1.0.2-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>DreamweaverTalespin</name>
     <description>Story server distribution (Node.js) packaged as a zip</description>
