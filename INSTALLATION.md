@@ -1,0 +1,139 @@
+# Installation
+
+DreamweaverTalespin has two parts: a browser app in `docs/`, and a story server in `storyserver/`. This guide covers the story server. There are two ways to get it:
+
+- **A. Build it yourself** from a checkout of the repository.
+- **B. Download the packaged zip** from GitHub Packages.
+
+Both end with the same run steps (see [Run the server](#run-the-server)).
+
+## Requirements
+
+- **Node.js 12 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
+- **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
+- For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
+- For option B only: **curl** and a GitHub token with the `read:packages` scope.
+
+## A. Build from source
+
+1. Check out the repository:
+
+   ```sh
+   git clone https://github.com/stoerr/DreamweaverTalespin.git
+   cd DreamweaverTalespin
+   ```
+
+2. Build the zip:
+
+   ```sh
+   mvn -B package
+   ```
+
+   This creates `target/DreamweaverTalespin-<version>.zip`. The `-SNAPSHOT` builds from `develop` produce a zip with a `-SNAPSHOT` suffix; a release build (e.g. `1.0.0`) has no suffix.
+
+3. Unpack the zip to the install directory of your choice:
+
+   ```sh
+   mkdir -p ~/DreamweaverTalespin
+   unzip target/DreamweaverTalespin-<version>.zip -d ~/DreamweaverTalespin
+   ```
+
+   The zip has no wrapping folder, so the files land directly in `~/DreamweaverTalespin`.
+
+Continue with [Set up the working directory](#set-up-the-working-directory).
+
+## B. Download the packaged zip
+
+Packages are published to GitHub Packages with each release. The release page is at <https://github.com/stoerr/DreamweaverTalespin/releases>.
+
+1. Create a GitHub personal access token with the `read:packages` scope and put it in an environment variable (replace `<your-user>`):
+
+   ```sh
+   export GITHUB_USER=<your-user>
+   export GITHUB_TOKEN=ghp_...
+   ```
+
+2. Download the zip (example: version 1.0.0):
+
+   ```sh
+   curl -fL -H "Authorization: Bearer $GITHUB_TOKEN" -o DreamweaverTalespin-1.0.0.zip \
+     https://maven.pkg.github.com/stoerr/DreamweaverTalespin/net/stoerr/dreamweavertalespin/dreamweavertalespin/1.0.0/dreamweavertalespin-1.0.0.zip
+   ```
+
+
+3. Unpack it:
+
+   ```sh
+   mkdir -p ~/DreamweaverTalespin
+   unzip DreamweaverTalespin-1.0.0.zip -d ~/DreamweaverTalespin
+   ```
+
+Continue with [Set up the working directory](#set-up-the-working-directory).
+
+## Set up the working directory
+
+The install directory (`~/DreamweaverTalespin` above) contains the program only. Your stories and configuration go in a separate working directory.
+
+1. Create it and enter it:
+
+   ```sh
+   mkdir -p ~/DreamweaverTalespin-data && cd ~/DreamweaverTalespin-data
+   ```
+
+2. Copy the example configuration and edit it:
+
+   ```sh
+   cp ~/DreamweaverTalespin/server.conf.example ./server.conf
+   ```
+
+   Review these fields in `server.conf`:
+   - `port`: listen port (example: `3100`).
+   - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
+   - `importToken`: secret checked by `uploadstory.sh`. Change `change-me` to your own value. Empty disables the check.
+   - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
+
+3. Export your OpenAI key in the shell you start the server from:
+
+   ```sh
+   export OPENAI_API_KEY=sk-...
+   ```
+
+## Run the server
+
+Always run the scripts from the working directory (the one containing `server.conf`):
+
+```sh
+~/DreamweaverTalespin/bin/start.sh   # start in the background
+~/DreamweaverTalespin/bin/stop.sh    # stop it
+```
+
+Check that it is running:
+
+- `logs/dreamweaver.log` should contain `Story server listening on port 3100`.
+- Open <http://localhost:3100/> in a browser (use your port) to see the story list.
+- The process ID is in `logs/dreamweaver.pid`.
+
+To run in the foreground instead (stop with Ctrl+C):
+
+```sh
+node ~/DreamweaverTalespin/storyserver/server.js
+```
+
+## Import a story
+
+Stories exported from the browser app ("Export Story Data") can be imported with:
+
+```sh
+~/DreamweaverTalespin/bin/uploadstory.sh <file.json|-> [slug]
+```
+
+- `<file.json>` must contain `"version": 1`. `-` reads from standard input.
+- `slug` is the story name in the URL. It defaults to the file name without extension and is required when reading from stdin.
+- Needs `curl` and a `server.conf` in the current directory with a port and a non-empty `importToken` that matches the server's.
+
+## Troubleshooting
+
+- **`start.sh` says it started, but the port does not answer.** Read `logs/dreamweaver.log`. A missing Node.js or a port already in use shows up there.
+- **`Missing OPENAI_API_KEY environment variable`** in the log: export `OPENAI_API_KEY` in the shell before `start.sh`, then restart with `stop.sh` and `start.sh`.
+- **Import fails with 401 Unauthorized:** the `importToken` in `server.conf` does not match the one the server uses. Restart the server after changing `server.conf`.
+- **Port already in use:** change `port` and `baseUrl` in `server.conf`.
