@@ -14,6 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Story server (Node 12+, no npm dependencies): `node testserver/start.js` runs it on port 3100 against the fixture in `testserver/`. Real deployments run `bin/start.sh` / `bin/stop.sh` from a directory containing a `server.conf` (PID in `logs/dreamweaver.pid`, log in `logs/dreamweaver.log`).
 - Import a story into a running server: `bin/uploadstory.sh <file|-> [slug]` (reads `url`/`port` and `importToken` from `server.conf` in the cwd).
 - `docs/tests/ttstest.html` is a manual browser page for TTS checks; there is no automated test suite.
+- Whenever a change touches `.github/workflows/*.yml` or `bin/*.sh`, verify it before reporting done: `actionlint .github/workflows/*.yml` and `shellcheck bin/*.sh` (both from Homebrew). Current state: actionlint passes; shellcheck reports SC2034 (unused `ROOT_DIR`) in `bin/start.sh` line 11.
 
 ## Architecture
 

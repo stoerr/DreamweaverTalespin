@@ -1,0 +1,53 @@
+name: Set version
+
+# Run manually on the branch to change. Sets the pom version to the given
+# version with -SNAPSHOT appended (e.g. input 1.2.0 -> 1.2.0-SNAPSHOT),
+# commits it and pushes the branch. Does not tag or deploy; use the Release
+# workflow for that.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number without -SNAPSHOT, e.g. 1.2.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  set-version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Set pom version and push
+        env:
+          VERSION: ${{ inputs.version }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Version must be numbers separated by dots, e.g. 1.2.0 (without -SNAPSHOT): '$VERSION'"
+            exit 1
+          fi
+          NEW_VERSION="$VERSION-SNAPSHOT"
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.17.1:set \
+            -DnewVersion="$NEW_VERSION" -DgenerateBackupPoms=false
+
+          if git diff --quiet -- pom.xml; then
+            echo "pom.xml already at $NEW_VERSION, nothing to commit"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Set version to $NEW_VERSION"
+          git push origin "HEAD:$BRANCH"
