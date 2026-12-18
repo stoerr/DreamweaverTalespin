@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Layout of the distribution zip (files at the top level, no wrapping folder).
+  bin/start.sh runs storyserver/server.js relative to its own location, so bin/,
+  storyserver/ and docs/prompts/ must stay siblings.
+-->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.1.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.1.0 https://maven.apache.org/xsd/assembly-2.1.0.xsd">
+    <id>dist</id>
+    <formats>
+        <format>zip</format>
+    </formats>
+    <includeBaseDirectory>false</includeBaseDirectory>
+
+    <fileSets>
+        <!-- Start/stop/upload scripts: must be executable -->
+        <fileSet>
+            <directory>${project.basedir}/bin</directory>
+            <outputDirectory>bin</outputDirectory>
+            <fileMode>0755</fileMode>
+            <directoryMode>0755</directoryMode>
+        </fileSet>
+
+        <!-- Story server (no npm dependencies) -->
+        <fileSet>
+            <directory>${project.basedir}/storyserver</directory>
+            <outputDirectory>storyserver</outputDirectory>
+            <includes>
+                <include>*.js</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <directoryMode>0755</directoryMode>
+        </fileSet>
+
+        <!-- Default prompts loaded by storyserver/storygen.js -->
+        <fileSet>
+            <directory>${project.basedir}/docs/prompts</directory>
+            <outputDirectory>docs/prompts</outputDirectory>
+            <includes>
+                <include>outline.md</include>
+                <include>chapter.md</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <directoryMode>0755</directoryMode>
+        </fileSet>
+
+        <!-- Config example and run instructions -->
+        <fileSet>
+            <directory>${project.basedir}/packaging</directory>
+            <outputDirectory></outputDirectory>
+            <includes>
+                <include>server.conf.example</include>
+                <include>README.txt</include>
+            </includes>
+            <fileMode>0644</fileMode>
+        </fileSet>
+    </fileSets>
+</assembly>

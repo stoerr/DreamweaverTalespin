@@ -1,0 +1,54 @@
+name: Release
+
+# Run manually on the branch to release (develop). Maven release plugin:
+# - sets the release version and commits it, tags vX.Y.Z and pushes
+# - deploys the distribution zip to GitHub Packages
+# - sets the next development version and pushes it
+on:
+  workflow_dispatch:
+    inputs:
+      releaseVersion:
+        description: 'Release version (empty = plugin default, the SNAPSHOT without -SNAPSHOT)'
+        required: false
+        type: string
+      developmentVersion:
+        description: 'Next development version (empty = plugin default, next patch with -SNAPSHOT)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 and Maven settings for GitHub Packages
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REL_VERSION: ${{ inputs.releaseVersion }}
+          DEV_VERSION: ${{ inputs.developmentVersion }}
+        run: |
+          args=(-B -ntp release:prepare release:perform)
+          [ -n "$REL_VERSION" ] && args+=("-DreleaseVersion=$REL_VERSION")
+          [ -n "$DEV_VERSION" ] && args+=("-DdevelopmentVersion=$DEV_VERSION")
+          mvn "${args[@]}"

@@ -1,0 +1,23 @@
+# Copy this file to server.conf in the directory you start the server from.
+# Lines starting with # are ignored.
+
+# HTTP port the story server listens on
+port=3100
+
+# Public base URL of the server (used in feeds and links)
+baseUrl=http://localhost:3100
+
+# Directory for story data, relative to the directory you start the server from
+storiesDir=./stories
+
+# OpenAI models and voice settings
+chatModel=gpt-5-nano
+temperature=1
+ttsModel=tts-1
+voice=alloy
+
+# Shared secret required by bin/uploadstory.sh (leave empty or remove to disable the check)
+importToken=change-me
+
+# Optional: favicon.ico served from the directory containing server.conf
+# faviconPath=./favicon.ico
