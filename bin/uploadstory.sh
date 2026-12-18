@@ -70,7 +70,21 @@ else
   BODY=(--data-binary @"$FILE")
 fi
 
-curl -X POST "${BASE_URL%/}/stories/${SLUG}" \
+RESPONSE_FILE="$(mktemp)"
+trap 'rm -f "$RESPONSE_FILE"' EXIT
+
+if ! HTTP_CODE="$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "${BASE_URL%/}/stories/${SLUG}" \
   -H "Content-Type: application/json" \
   -H "X-Story-Import-Token: ${TOKEN}" \
-  "${BODY[@]}"
+  "${BODY[@]}")"; then
+  echo "Upload failed: could not reach ${BASE_URL}" >&2
+  exit 1
+fi
+
+if [[ "$HTTP_CODE" != 2* ]]; then
+  echo "Upload failed (HTTP ${HTTP_CODE}): $(cat "$RESPONSE_FILE")" >&2
+  exit 1
+fi
+
+cat "$RESPONSE_FILE"
+echo

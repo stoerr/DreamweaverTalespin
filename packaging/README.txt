@@ -1,38 +1,63 @@
 DreamweaverTalespin story server
-========================
+================================
 
 Requirements
 ------------
-- Node.js 12 or newer (no npm install needed)
-- An OpenAI API key for story generation and text-to-speech
+- Node.js 12 or newer (no npm install needed). Check: node --version
+- An OpenAI API key (OPENAI_API_KEY) to generate outlines, chapters and audio.
+  Without it the server still starts, but any request that needs generation
+  fails with "Missing OPENAI_API_KEY environment variable" (see the log).
+  Already existing or imported content is not affected.
 
 Setup
 -----
-1. Unzip the distribution and note its folder (called DREAMWEAVERTALESPIN_HOME below).
-2. Create a working directory for your stories and enter it:
+1. Extract the zip. The extracted folder is the install directory; below it is
+   called INSTALL_DIR (use its real path, e.g. ~/DreamweaverTalespin).
+2. Choose a working directory for your data and config, and enter it:
 
        mkdir -p ~/DreamweaverTalespin-data && cd ~/DreamweaverTalespin-data
 
-3. Copy the example configuration into it and edit it:
+3. Copy the example configuration there and edit it:
 
-       cp DREAMWEAVERTALESPIN_HOME/server.conf.example ./server.conf
+       cp INSTALL_DIR/server.conf.example ./server.conf
 
-4. Export your OpenAI key in the environment that starts the server:
+   Fields to review in server.conf:
+   - port        listen port (example file: 3100; default without file: 3001)
+   - baseUrl     public URL of the server, used in feeds and links; must match
+                 port, e.g. http://localhost:3100
+   - importToken secret that uploadstory.sh sends. If set (the example uses
+                 "change-me"), the import is rejected with 401 unless the
+                 token matches, so change it to your own secret. If empty,
+                 no token is checked.
+   - chatModel, ttsModel, voice, temperature: OpenAI settings; defaults are fine.
+   - storiesDir  where stories are stored (default ./stories).
+
+4. Export your OpenAI key in the shell that starts the server:
 
        export OPENAI_API_KEY=sk-...
 
 Run
 ---
-Run these from the working directory (the one containing server.conf):
+Always run from the working directory (the one containing server.conf):
 
-    DREAMWEAVERTALESPIN_HOME/bin/start.sh     # start in the background
-    DREAMWEAVERTALESPIN_HOME/bin/stop.sh      # stop it
+    INSTALL_DIR/bin/start.sh     # start in the background
+    INSTALL_DIR/bin/stop.sh      # stop it
 
-Output goes to ./logs/dreamweaver.log and the PID to ./logs/dreamweaver.pid.
-To run it in the foreground instead: node DREAMWEAVERTALESPIN_HOME/storyserver/server.js
+Check that it started: look at ./logs/dreamweaver.log for the line
+"Story server listening on port ...", then open http://localhost:3100/ (story list)
+(use your port). The PID is in ./logs/dreamweaver.pid.
+To run in the foreground instead: node INSTALL_DIR/storyserver/server.js
 
 Importing a story
 -----------------
-    DREAMWEAVERTALESPIN_HOME/bin/uploadstory.sh <file|-> [slug]
+    INSTALL_DIR/bin/uploadstory.sh <file|-> [slug]
 
-Reads url/port and importToken from server.conf in the current directory.
+- <file> is a JSON file created by the browser app's "Export Story Data"
+  button (it must contain "version": 1); "-" reads it from stdin.
+- slug is the story name in the URL. It defaults to the file name without
+  extension; it is required when reading from stdin.
+- Needs curl and a server.conf in the current directory with a port (or
+  url/baseUrl) and an importToken. The importToken must be non-empty for the
+  script, and must equal the one the server runs with.
+- Fails with a non-zero exit code if the server rejects the import
+  (e.g. 400 Unsupported version, 401 Unauthorized, 409 story exists).
