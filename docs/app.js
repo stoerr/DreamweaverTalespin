@@ -397,6 +397,7 @@ function resetStory() {
 
 // Update play button enabled/disabled state depending on generation/speaking
 function updatePlayButtonState() {
+    updateMediaSessionState();
     if (!playBtn) return;
     // Disabled if currently generating or OpenAI audio playing
     const openaiPlaying = isOpenAIPlaying();
@@ -1652,6 +1653,56 @@ pauseBtn.addEventListener('click', () => {
         else openaiAudio.pause();
     }
 });
+
+// Headset / lock-screen media keys: one press pauses, the next press resumes.
+// Registering these handlers lets the OS route the headset button to this page.
+function setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const resume = () => {
+        if (openaiAudio && openaiAudio.paused) {
+            logActivity('▶️ Resume requested by media control');
+            openaiAudio.play().catch(() => {});
+        }
+    };
+    const pause = () => {
+        if (openaiAudio && !openaiAudio.paused) {
+            logActivity('⏸️ Pause requested by media control');
+            openaiAudio.pause();
+        }
+    };
+    const toggle = () => {
+        if (!openaiAudio) return;
+        if (openaiAudio.paused) resume();
+        else pause();
+    };
+    try {
+        ms.setActionHandler('play', resume);
+        ms.setActionHandler('pause', pause);
+        ms.setActionHandler('playpause', toggle);
+        ms.setActionHandler('stop', () => stopBtn.click());
+    } catch (e) {
+        // Some browsers do not support every action; ignore unsupported ones.
+    }
+}
+
+function updateMediaSessionState() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!openaiAudio) {
+        ms.playbackState = 'none';
+        return;
+    }
+    if (!ms.metadata && typeof MediaMetadata !== 'undefined') {
+        try {
+            ms.metadata = new MediaMetadata({title: 'Dreamweaver Talespin', artist: 'Dreamweaver Talespin'});
+        } catch (e) {
+        }
+    }
+    ms.playbackState = openaiAudio.paused ? 'paused' : 'playing';
+}
+
+setupMediaSession();
 
 stopBtn.addEventListener('click', async () => {
     logActivity('⏹️ Stop button pressed');
