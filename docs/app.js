@@ -181,10 +181,7 @@ let wakeLockRequest = null;
 
 // Helpers: API key stored only in localStorage; UI input removed per request
 function setApiKey(key) {
-    if (key) {
-        localStorage.setItem(API_KEY_STORAGE, key);
-        refreshModelLists(key);
-    }
+    if (key) localStorage.setItem(API_KEY_STORAGE, key);
 }
 
 function getApiKey() {
@@ -967,6 +964,7 @@ async function sendChat(message, existingEntry) {
             return;
         }
         setApiKey(apiKey);
+        refreshModelLists();
     }
 
     let userEntry = existingEntry;
@@ -1265,6 +1263,7 @@ async function performGenerateOutline(foreground, revision) {
         const entered = prompt('OpenAI API key not found. Please enter it:');
         if (entered) setApiKey(entered.trim());
         apiKey = getApiKey();
+        if (apiKey) refreshModelLists();
         if (!apiKey) {
             logError('Outline generation cancelled: No API key');
             return;
@@ -1392,6 +1391,7 @@ function handleChapterLocationChange() {
         if (selectedIndex === null && !activePlayback) return;
         stopPlayback();
         selectedIndex = null;
+        updatePlayButtonState();
         currentParagraphs = [];
         currentParagraphChapterIdx = null;
         renderOutline();
@@ -1484,6 +1484,7 @@ function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
     });
 
     const item = outline[idx];
+    updatePlayButtonState();
     if (item.chapterText) {
         // Use word wrapping for highlighting support
         const wrappedText = wrapTextForHighlighting(item.chapterText, idx);
@@ -1629,6 +1630,7 @@ function generateChapter(idx, foreground = true, options = {}) {
             const entered = prompt('OpenAI API key not found. Please enter it:');
             if (entered) setApiKey(entered.trim());
             apiKey = getApiKey();
+            if (apiKey) refreshModelLists();
             if (!apiKey) {
                 logError('Chapter generation cancelled: No API key');
                 return;
@@ -2454,6 +2456,7 @@ async function speakChapterWithOpenAI(session, idx, startChar = 0) {
         const entered = prompt('OpenAI API key not found. Please enter it:');
         if (entered) setApiKey(entered.trim());
         key = getApiKey();
+        if (key) refreshModelLists();
     }
     if (!key) throw new Error('OpenAI API key required for OpenAI TTS');
 
