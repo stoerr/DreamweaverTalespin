@@ -307,3 +307,9 @@ footer {
         padding: 15px;
     }
 }
+
+
+/* Playback controls must remain hidden correctly even without Bootstrap offline. */
+.d-none {
+    display: none !important;
+}

@@ -8,6 +8,8 @@ const STORY_PROMPT_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.story
 // Store last selected voice
 // Store OpenAI TTS preferences
 const OPENAI_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaivoice';
+const BROWSER_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.browservoice';
+const BROWSER_TTS_MODEL = 'browser-voice';
 const OPENAI_INSTRUCTIONS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaiinstructions';
 const OPENAI_TTS_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaimodel';
 const MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.model'; // chapter model (legacy key kept)
@@ -45,6 +47,11 @@ const languageSelect = document.getElementById('language-select');
 const autoplayCheckbox = document.getElementById('autoplay');
 const storyExamplesSelect = document.getElementById('story-examples');
 const openaiVoiceSelect = document.getElementById('openai-voice-select');
+const voiceLabel = document.getElementById('tts-voice-label');
+const ttsHelp = document.getElementById('tts-help');
+const openAIVoiceOptions = Array.from(openaiVoiceSelect.options, opt => ({value: opt.value, label: opt.textContent}));
+let openAIVoicePreference = 'alloy';
+let browserVoicePreference = '';
 const openaiInstructionsSelect = document.getElementById('openai-instructions-select');
 const openaiInstructionsTextarea = document.getElementById('openai-instructions-textarea');
 const openaiInstructionsGroup = document.getElementById('openai-instructions-group');
@@ -121,6 +128,9 @@ class PlaybackSession {
         this.phase = 'buffering';
         this.audio = null;
         this.chunk = null;
+        this.utterance = null;
+        this.speechPosition = null;
+        this.browserVoiceMode = isBrowserVoiceMode();
         this.playAttempt = 0;
         this.rejectAudio = null;
         this.resume = null;
@@ -218,7 +228,7 @@ function loadStoryState() {
         const linkedIndex = chapterIndexFromAnchor();
         const initialIndex = outline[linkedIndex] ? linkedIndex : selectedIndex;
         if (initialIndex !== null) {
-            selectOutlineIndex(initialIndex, true, 'replace');
+            selectOutlineIndex(initialIndex, false, 'replace');
         } else if (outline.length > 0) {
             updateChapterAnchor(null, 'replace');
             showMessageInChapterContainer('<div class="placeholder">Story loaded. Select a chapter to view or generate.</div>');
@@ -260,7 +270,7 @@ function loadSettings() {
         if (autoplayCheckbox && typeof settings.autoplay === 'boolean') {
             autoplayCheckbox.checked = settings.autoplay;
         }
-        if (languageSelect && settings.language) {
+        if (languageSelect && typeof settings.language === 'string') {
             languageSelect.value = settings.language;
         }
         // System prompts will be loaded later from files, don't restore them
@@ -349,7 +359,7 @@ function updateVoiceInstructionsUI() {
     if (!openaiInstructionsGroup) return;
     const model = openaiTTSModelSelect ? openaiTTSModelSelect.value : 'tts-1-hd';
     // Hide instructions for baseline TTS models (tts-1-hd and tts-1)
-    if (model === 'tts-1-hd' || model === 'tts-1') {
+    if (model === 'tts-1-hd' || model === 'tts-1' || model === BROWSER_TTS_MODEL) {
         openaiInstructionsGroup.classList.add('d-none');
     } else {
         openaiInstructionsGroup.classList.remove('d-none');
@@ -440,7 +450,9 @@ function resetStory() {
 function updatePlayButtonState() {
     updateMediaSessionState();
     const session = activePlayback;
-    playBtn.disabled = !!session || isGenerating;
+    const canReadLocally = isBrowserVoiceMode() && (selectedIndex === null
+        ? outline.some(item => item.chapterText) : !!outline[selectedIndex]?.chapterText);
+    playBtn.disabled = !!session || (isGenerating && !canReadLocally);
     playBtn.textContent = session && !session.paused
         ? (session.phase === 'buffering' ? 'Buffering…' : 'Playing…') : 'Play';
     pauseBtn.disabled = !session;
@@ -448,238 +460,238 @@ function updatePlayButtonState() {
     stopBtn.disabled = !session;
 }
 
-// Replace a <select>'s options with ids from the OpenAI models API.
-// The stored or currently selected value is kept (added as "(not in list)" if OpenAI doesn't list it).
-// On failure the built-in options stay in place.
-async function populateModelSelect(select, loadIds, apiKey, storedValue, preferredDefault, label) {
+function isBrowserVoiceMode() {
+    return openaiTTSModelSelect.value === BROWSER_TTS_MODEL;
+}
+
+function browserVoiceId(voice) {
+    return voice.voiceURI || voice.name + ' (' + voice.lang + ')';
+}
+
+function availableBrowserVoices() {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return [];
+    const language = getLanguageCode();
+    const matchesLanguage = voice => !language || voice.lang.toLowerCase().split(/[-_]/)[0] === language.toLowerCase();
+    // List every browser voice, with local voices and the story language first.
+    return Array.from(window.speechSynthesis.getVoices()).sort((a, b) =>
+        Number(b.localService) - Number(a.localService) ||
+        Number(matchesLanguage(b)) - Number(matchesLanguage(a)) ||
+        Number(b.default) - Number(a.default) || a.name.localeCompare(b.name) || a.lang.localeCompare(b.lang));
+}
+
+function voiceAvailableOffline(voice) {
+    return voice.localService === true;
+}
+
+function updatePlaybackVoiceUI() {
+    const browserMode = isBrowserVoiceMode();
+    const select = openaiVoiceSelect;
+    voiceLabel.textContent = browserMode ? 'Browser Voice' : 'OpenAI Voice';
+    select.replaceChildren();
+    select.disabled = false;
+    if (browserMode) {
+        const voices = availableBrowserVoices();
+        for (const voice of voices) {
+            const option = new Option(
+                voice.name + ' (' + voice.lang + ') — ' + (voiceAvailableOffline(voice) ? 'Local / offline' : 'Network'),
+                browserVoiceId(voice));
+            option.disabled = navigator.onLine === false && !voiceAvailableOffline(voice);
+            select.add(option);
+        }
+        const enabled = Array.from(select.options).filter(option => !option.disabled);
+        if (!enabled.length) {
+            const message = !window.speechSynthesis || !window.SpeechSynthesisUtterance
+                ? 'Browser speech synthesis unavailable'
+                : voices.length ? 'No local voices available offline' : 'No browser voices available yet';
+            select.add(new Option(message, ''));
+            select.value = '';
+            select.disabled = true;
+        } else {
+            select.value = enabled.some(option => option.value === browserVoicePreference)
+                ? browserVoicePreference : enabled[0].value;
+        }
+        ttsHelp.textContent = 'Local browser voices work offline for generated chapters. Network voices require internet. MP3 download is available only with OpenAI TTS.';
+    } else {
+        for (const {value, label} of openAIVoiceOptions) select.add(new Option(label, value));
+        select.value = openAIVoiceOptions.some(option => option.value === openAIVoicePreference)
+            ? openAIVoicePreference : 'alloy';
+        ttsHelp.textContent = 'High quality OpenAI speech (default tts-1-hd). Text limited to ~4096 chars per request.';
+    }
+    updateVoiceInstructionsUI();
+    downloadChapterBtn.classList.toggle('d-none', browserMode || !downloadableChapterUrl);
+    downloadChapterBtn.disabled = browserMode || !downloadableChapterUrl;
+}
+
+// Preserve the built-in Browser Voice entry and the user's current selection
+// when asynchronous discovery replaces the OpenAI model lists.
+async function populateModelSelect(select, loadIds, apiKey, preferredDefault, label) {
     if (!select || !apiKey || typeof loadIds !== 'function') return;
     try {
         const ids = await loadIds(apiKey);
-        if (ids.length === 0) return;
-        const current = storedValue || select.value || '';
-        select.innerHTML = '';
-        ids.forEach(id => {
-            const opt = document.createElement('option');
-            opt.value = id;
-            opt.textContent = id;
-            select.appendChild(opt);
-        });
-        if (current && !ids.includes(current)) {
-            const opt = document.createElement('option');
-            opt.value = current;
-            opt.textContent = `${current} (not in list)`;
-            select.insertBefore(opt, select.firstChild);
+        if (!ids.length) return;
+        const current = select.value;
+        const browserEntry = select === openaiTTSModelSelect;
+        const options = ids.filter(id => id !== BROWSER_TTS_MODEL).map(id => new Option(id, id));
+        if (browserEntry) options.push(new Option('Browser Voice', BROWSER_TTS_MODEL));
+        if (current && !options.some(option => option.value === current)) {
+            options.unshift(new Option(current + ' (not in list)', current));
         }
+        select.replaceChildren(...options);
         select.value = current || (ids.includes(preferredDefault) ? preferredDefault : ids[0]);
         logActivity(`Loaded ${ids.length} ${label} from OpenAI`);
     } catch (e) {
         console.warn(`Could not load ${label}:`, e);
-        logActivity(`Could not load ${label}, using built-in list: ${e.message}`);
+        logActivity(`Could not load ${label}, using existing list: ${e.message}`);
     }
 }
 
-// Prompt for API key if not present; load default prompts; populate voices & languages
-window.addEventListener('DOMContentLoaded', async () => {
-    let apiKey = getApiKey();
-    if (!apiKey) {
-        const entered = prompt('Please enter your OpenAI API key (will be stored in localStorage at "chatgpt_api_key"):');
-        if (entered) setApiKey(entered.trim());
-    }
+function refreshModelLists(apiKey = getApiKey()) {
+    if (!apiKey || navigator.onLine === false) return;
+    // Do not await discovery in startup or block offline playback.
+    populateModelSelect(outlineModelSelect, window.StoryGenerator?.fetchChatModels, apiKey, 'gpt-6.3-astra', 'chat models');
+    populateModelSelect(chapterModelSelect, window.StoryGenerator?.fetchChatModels, apiKey, 'gpt-6.2-sol', 'chat models');
+    populateModelSelect(openaiTTSModelSelect, window.StoryGenerator?.fetchTTSModels, apiKey, 'tts-1-hd', 'TTS models');
+}
 
+function restoreModelSelection(select, storageKey) {
+    const saved = localStorage.getItem(storageKey);
+    if (!saved) return;
+    if (!Array.from(select.options).some(option => option.value === saved)) {
+        select.add(new Option(saved, saved));
+    }
+    select.value = saved;
+}
+
+async function loadDefaultPromptsAndExamples() {
+    const [outlineTxt, chapterTxt, examplesJson] = await Promise.all([
+        fetch('./prompts/outline.md').then(r => r.ok ? r.text() : '').catch(() => ''),
+        fetch('./prompts/chapter.md').then(r => r.ok ? r.text() : '').catch(() => ''),
+        fetch('./prompts/storyprompt-examples.json').then(r => r.ok ? r.json() : []).catch(() => []),
+    ]);
+    if (outlineTxt) {
+        defaultOutlinePrompt = outlineTxt.trim();
+        if (!outlineSystemPromptInput.value) outlineSystemPromptInput.value = defaultOutlinePrompt;
+    }
+    if (chapterTxt) {
+        defaultChapterPrompt = chapterTxt.trim();
+        if (!chapterSystemPromptInput.value) chapterSystemPromptInput.value = defaultChapterPrompt;
+    }
+    if (Array.isArray(examplesJson)) loadedExamples = examplesJson;
+    if (storyExamplesSelect) {
+        storyExamplesSelect.replaceChildren(new Option('(Select an example to fill the story prompt)', ''));
+        for (const example of loadedExamples) {
+            storyExamplesSelect.add(new Option(example, example));
+        }
+    }
+    if (!activePlayback && selectedIndex !== null) startBackgroundGenerationAfter(selectedIndex);
+}
+
+// Restore local state and register all controls before starting any network work.
+// OpenAI calls that actually need a key ask for it at the point of use.
+window.addEventListener('DOMContentLoaded', () => {
     logActivity('Application started');
-
-    // Load saved story state if available
-    loadStoryState();
-
-    // Load saved settings
+    populateLanguageOptions();
     loadSettings();
-
-    // Restore model selections (outline and chapter)
     try {
-        const storedOutlineModel = localStorage.getItem(OUTLINE_MODEL_STORAGE);
-        if (storedOutlineModel && outlineModelSelect) outlineModelSelect.value = storedOutlineModel;
-        const storedChapterModel = localStorage.getItem(MODEL_STORAGE);
-        if (storedChapterModel && chapterModelSelect) chapterModelSelect.value = storedChapterModel;
-    } catch (e) {
-        console.warn('Could not restore model selection:', e);
-    }
-
-    // Load the model lists from OpenAI (keeps the static options as fallback on failure)
-    await populateModelSelect(outlineModelSelect, window.StoryGenerator?.fetchChatModels, apiKey,
-        localStorage.getItem(OUTLINE_MODEL_STORAGE), 'gpt-6.3-astra', 'chat models');
-    await populateModelSelect(chapterModelSelect, window.StoryGenerator?.fetchChatModels, apiKey,
-        localStorage.getItem(MODEL_STORAGE), 'gpt-6.2-sol', 'chat models');
-
-    // Save model selections on change
-    const bindModelSave = (select, storageKey, name) => {
-        if (!select) return;
-        select.addEventListener('change', () => {
-            try {
-                localStorage.setItem(storageKey, select.value || '');
-                logActivity(`${name} model changed to: ${select.value}`);
-            } catch (e) {
-                console.warn('Could not save model selection:', e);
-            }
-        });
-    };
-    bindModelSave(outlineModelSelect, OUTLINE_MODEL_STORAGE, 'Outline');
-    bindModelSave(chapterModelSelect, MODEL_STORAGE, 'Chapter');
-
-    // Load default system prompts from files
-    try {
-        const [outlineTxt, chapterTxt, examplesJson] = await Promise.all([
-            fetch('./prompts/outline.md').then(r => r.ok ? r.text() : '').catch(() => ''),
-            fetch('./prompts/chapter.md').then(r => r.ok ? r.text() : '').catch(() => ''),
-            fetch('./prompts/storyprompt-examples.json').then(r => r.ok ? r.json() : []).catch(() => []),
-        ]);
-        if (outlineTxt) {
-            defaultOutlinePrompt = outlineTxt.trim();
-            outlineSystemPromptInput.value = defaultOutlinePrompt;
-        }
-        if (chapterTxt) {
-            defaultChapterPrompt = chapterTxt.trim();
-            chapterSystemPromptInput.value = defaultChapterPrompt;
-        }
-        if (examplesJson && Array.isArray(examplesJson)) loadedExamples = examplesJson;
-    } catch (e) {
-        console.warn('Could not load prompt files:', e);
-    }
-
-    // Restore last story prompt if present
-    try {
-        const last = localStorage.getItem(STORY_PROMPT_STORAGE);
-        if (last && storyPromptInput) storyPromptInput.value = last;
-    } catch (e) {
-        console.warn('Could not read stored story prompt:', e);
-    }
-
-    // Restore OpenAI TTS preferences
-    try {
-        const oa = localStorage.getItem(OPENAI_VOICE_STORAGE) || '';
-        if (openaiVoiceSelect && oa) openaiVoiceSelect.value = oa;
+        restoreModelSelection(outlineModelSelect, OUTLINE_MODEL_STORAGE);
+        restoreModelSelection(chapterModelSelect, MODEL_STORAGE);
+        restoreModelSelection(openaiTTSModelSelect, OPENAI_TTS_MODEL_STORAGE);
+        openAIVoicePreference = localStorage.getItem(OPENAI_VOICE_STORAGE) || 'alloy';
+        browserVoicePreference = localStorage.getItem(BROWSER_VOICE_STORAGE) || '';
         const instr = localStorage.getItem(OPENAI_INSTRUCTIONS_STORAGE) || '';
         if (openaiInstructionsTextarea) openaiInstructionsTextarea.value = instr;
         if (openaiInstructionsSelect) {
             const optionExists = Array.from(openaiInstructionsSelect.options).some(opt => opt.value === instr);
             openaiInstructionsSelect.value = optionExists ? instr : '';
         }
-        const storedTTSModel = localStorage.getItem(OPENAI_TTS_MODEL_STORAGE) || '';
-        if (openaiTTSModelSelect && storedTTSModel) openaiTTSModelSelect.value = storedTTSModel;
+        const last = localStorage.getItem(STORY_PROMPT_STORAGE);
+        if (last && storyPromptInput) storyPromptInput.value = last;
     } catch (e) {
-        console.warn('Could not restore OpenAI TTS selection:', e);
+        console.warn('Could not restore saved preferences:', e);
     }
 
-    // Load the TTS model list from OpenAI (keeps the static options as fallback on failure)
-    await populateModelSelect(openaiTTSModelSelect, window.StoryGenerator?.fetchTTSModels, apiKey,
-        localStorage.getItem(OPENAI_TTS_MODEL_STORAGE), 'tts-1-hd', 'TTS models');
-
-    // Populate examples dropdown
-    if (storyExamplesSelect) {
-        storyExamplesSelect.innerHTML = '';
-        const placeholder = document.createElement('option');
-        placeholder.value = '';
-        placeholder.textContent = '(Select an example to fill the story prompt)';
-        storyExamplesSelect.appendChild(placeholder);
-        loadedExamples.forEach(s => {
-            const opt = document.createElement('option');
-            opt.value = s;
-            opt.textContent = s;
-            storyExamplesSelect.appendChild(opt);
-        });
-        storyExamplesSelect.addEventListener('change', () => {
-            const val = storyExamplesSelect.value || '';
-            if (val && storyPromptInput) {
-                storyPromptInput.value = val;
-                // save immediately
-                try {
-                    localStorage.setItem(STORY_PROMPT_STORAGE, val);
-                } catch (e) {/*ignore*/
-                }
-            }
-        });
-    }
-
-    // Save story prompt on input (debounced)
-    if (storyPromptInput) {
-        let t = null;
-        storyPromptInput.addEventListener('input', () => {
-            if (t) clearTimeout(t);
-            t = setTimeout(() => {
-                try {
-                    localStorage.setItem(STORY_PROMPT_STORAGE, storyPromptInput.value || '');
-                } catch (e) {
-                }
-            }, 400);
-        });
-    }
-
-    if (openaiVoiceSelect) {
-        openaiVoiceSelect.addEventListener('change', () => {
+    const bindModelSave = (select, storageKey, name) => {
+        if (!select) return;
+        select.addEventListener('change', () => {
             try {
-                localStorage.setItem(OPENAI_VOICE_STORAGE, openaiVoiceSelect.value || '');
-            } catch (e) {
-            }
+                localStorage.setItem(storageKey, select.value || '');
+                logActivity(`${name} model changed to: ${select.value}`);
+            } catch (e) { /* storage unavailable */ }
         });
-    }
+    };
+    bindModelSave(outlineModelSelect, OUTLINE_MODEL_STORAGE, 'Outline');
+    bindModelSave(chapterModelSelect, MODEL_STORAGE, 'Chapter');
 
-    if (openaiInstructionsSelect) {
-        openaiInstructionsSelect.addEventListener('change', () => {
-            if (shouldUseCustomInstructionsTextarea()) {
-                if (openaiInstructionsTextarea) {
-                    openaiInstructionsTextarea.value = openaiInstructionsSelect.value || '';
-                }
+    storyExamplesSelect?.addEventListener('change', () => {
+        const val = storyExamplesSelect.value;
+        if (val && storyPromptInput) {
+            storyPromptInput.value = val;
+            try { localStorage.setItem(STORY_PROMPT_STORAGE, val); } catch (e) { /* storage unavailable */ }
+        }
+    });
+    let promptSaveTimer = null;
+    storyPromptInput?.addEventListener('input', () => {
+        clearTimeout(promptSaveTimer);
+        promptSaveTimer = setTimeout(() => {
+            try { localStorage.setItem(STORY_PROMPT_STORAGE, storyPromptInput.value || ''); } catch (e) { /* storage unavailable */ }
+        }, 400);
+    });
+
+    openaiVoiceSelect.addEventListener('change', () => {
+        try {
+            if (isBrowserVoiceMode()) {
+                browserVoicePreference = openaiVoiceSelect.value;
+                localStorage.setItem(BROWSER_VOICE_STORAGE, browserVoicePreference);
+            } else {
+                openAIVoicePreference = openaiVoiceSelect.value;
+                localStorage.setItem(OPENAI_VOICE_STORAGE, openAIVoicePreference);
             }
+        } catch (e) { /* storage unavailable */ }
+    });
+    openaiInstructionsSelect?.addEventListener('change', () => {
+        if (shouldUseCustomInstructionsTextarea() && openaiInstructionsTextarea) {
+            openaiInstructionsTextarea.value = openaiInstructionsSelect.value || '';
+        }
+        persistVoiceInstructions();
+    });
+    openaiInstructionsTextarea?.addEventListener('input', persistVoiceInstructions);
+    openaiTTSModelSelect.addEventListener('change', () => {
+        if (activePlayback && activePlayback.browserVoiceMode !== isBrowserVoiceMode()) stopPlayback();
+        try { localStorage.setItem(OPENAI_TTS_MODEL_STORAGE, openaiTTSModelSelect.value); } catch (e) { /* storage unavailable */ }
+        updatePlaybackVoiceUI();
+        if (shouldUseCustomInstructionsTextarea() && openaiInstructionsTextarea && !openaiInstructionsTextarea.value && openaiInstructionsSelect) {
+            openaiInstructionsTextarea.value = openaiInstructionsSelect.value || '';
             persistVoiceInstructions();
-        });
-    }
+        }
+        updatePlayButtonState();
+    });
 
-    if (openaiInstructionsTextarea) {
-        openaiInstructionsTextarea.addEventListener('input', () => {
-            persistVoiceInstructions();
-        });
-    }
+    window.speechSynthesis?.addEventListener?.('voiceschanged', () => {
+        if (isBrowserVoiceMode()) updatePlaybackVoiceUI();
+    });
+    window.addEventListener('offline', () => {
+        if (isBrowserVoiceMode()) updatePlaybackVoiceUI();
+        updatePlayButtonState();
+    });
+    window.addEventListener('online', () => {
+        if (isBrowserVoiceMode()) updatePlaybackVoiceUI();
+        refreshModelLists();
+    });
+    autoplayCheckbox?.addEventListener('change', saveSettings);
 
-    if (openaiTTSModelSelect) {
-        openaiTTSModelSelect.addEventListener('change', () => {
-            try {
-                localStorage.setItem(OPENAI_TTS_MODEL_STORAGE, openaiTTSModelSelect.value || '');
-            } catch (e) {
-            }
-            updateVoiceInstructionsUI();
-            if (shouldUseCustomInstructionsTextarea() && openaiInstructionsTextarea && !openaiInstructionsTextarea.value && openaiInstructionsSelect) {
-                openaiInstructionsTextarea.value = openaiInstructionsSelect.value || '';
-                persistVoiceInstructions();
-            }
-        });
-    }
-
-    updateVoiceInstructionsUI();
-
-    // Populate language selector
-    populateLanguageOptions();
-
-    // Save settings when changed
-    if (autoplayCheckbox) {
-        autoplayCheckbox.addEventListener('change', () => {
-            saveSettings();
-        });
-    }
-
-    // update play button state on load
+    updatePlaybackVoiceUI();
+    loadStoryState();
     updatePlayButtonState();
+    try { setupTextareaAutoResize(); } catch (e) { /* non-fatal */ }
+    try { setupChat(); } catch (e) { logError('Chat setup failed', e); }
 
-    // set up auto-resize behavior for textareas: expand to 10 rows on focus, restore on blur
-    try {
-        setupTextareaAutoResize();
-    } catch (e) { /* non-fatal */
-    }
-
-    try {
-        setupChat();
-    } catch (e) {
-        logError('Chat setup failed', e);
+    loadDefaultPromptsAndExamples().catch(e => console.warn('Could not load prompt files:', e));
+    refreshModelLists();
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js').catch(e => console.warn('Offline cache unavailable:', e));
     }
 });
+
 
 // Expand a textarea to 10 rows on focus and restore original rows on blur
 // (textareas with data-no-autoresize, like the chat input, are handled separately)
@@ -952,6 +964,7 @@ async function sendChat(message, existingEntry) {
             return;
         }
         setApiKey(apiKey);
+        refreshModelLists();
     }
 
     let userEntry = existingEntry;
@@ -1026,6 +1039,7 @@ function populateLanguageOptions() {
 if (languageSelect) {
     languageSelect.addEventListener('change', () => {
         saveSettings();
+        if (isBrowserVoiceMode()) updatePlaybackVoiceUI();
     });
 }
 
@@ -1249,6 +1263,7 @@ async function performGenerateOutline(foreground, revision) {
         const entered = prompt('OpenAI API key not found. Please enter it:');
         if (entered) setApiKey(entered.trim());
         apiKey = getApiKey();
+        if (apiKey) refreshModelLists();
         if (!apiKey) {
             logError('Outline generation cancelled: No API key');
             return;
@@ -1376,6 +1391,7 @@ function handleChapterLocationChange() {
         if (selectedIndex === null && !activePlayback) return;
         stopPlayback();
         selectedIndex = null;
+        updatePlayButtonState();
         currentParagraphs = [];
         currentParagraphChapterIdx = null;
         renderOutline();
@@ -1468,6 +1484,7 @@ function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
     });
 
     const item = outline[idx];
+    updatePlayButtonState();
     if (item.chapterText) {
         // Use word wrapping for highlighting support
         const wrappedText = wrapTextForHighlighting(item.chapterText, idx);
@@ -1613,6 +1630,7 @@ function generateChapter(idx, foreground = true, options = {}) {
             const entered = prompt('OpenAI API key not found. Please enter it:');
             if (entered) setApiKey(entered.trim());
             apiKey = getApiKey();
+            if (apiKey) refreshModelLists();
             if (!apiKey) {
                 logError('Chapter generation cancelled: No API key');
                 return;
@@ -1687,7 +1705,7 @@ function generateChapter(idx, foreground = true, options = {}) {
 
 // All entry points operate on the same session, including double-click and media keys.
 playBtn.addEventListener('click', () => {
-    if (activePlayback || isGenerating) return;
+    if (activePlayback || playBtn.disabled) return;
     logActivity('▶️ Play button pressed');
     startPlayback(selectedIndex);
 });
@@ -1898,7 +1916,8 @@ function buildStoryExportPayload() {
         storyPrompt: storyPromptInput ? storyPromptInput.value : undefined,
         outlineModel: outlineModelSelect ? outlineModelSelect.value : undefined,
         chapterModel: chapterModelSelect ? chapterModelSelect.value : undefined,
-        openaiVoice: openaiVoiceSelect ? openaiVoiceSelect.value : undefined,
+        openaiVoice: openAIVoicePreference,
+        browserVoice: browserVoicePreference,
         openaiInstructions: getCurrentVoiceInstructions(),
         openaiTTSModel: openaiTTSModelSelect ? openaiTTSModelSelect.value : undefined
     };
@@ -2032,12 +2051,20 @@ function applyImportedSettings(importedSettings) {
         } catch (e) {
         }
     }
-    if ('openaiVoice' in importedSettings && openaiVoiceSelect) {
-        applySelectValueWithWarning(openaiVoiceSelect, importedSettings.openaiVoice, 'voice');
+    if ('openaiVoice' in importedSettings &&
+        openAIVoiceOptions.some(option => option.value === importedSettings.openaiVoice)) {
+        openAIVoicePreference = importedSettings.openaiVoice;
         try {
-            localStorage.setItem(OPENAI_VOICE_STORAGE, openaiVoiceSelect.value || '');
-        } catch (e) {
-        }
+            localStorage.setItem(OPENAI_VOICE_STORAGE, openAIVoicePreference);
+        } catch (e) { /* storage unavailable */ }
+    }
+    // Older exports have no browserVoice. Device-local voices may not exist on
+    // the importing device; keep the preference and choose an available fallback.
+    if (typeof importedSettings.browserVoice === 'string') {
+        browserVoicePreference = importedSettings.browserVoice;
+        try {
+            localStorage.setItem(BROWSER_VOICE_STORAGE, browserVoicePreference);
+        } catch (e) { /* storage unavailable */ }
     }
     if ('openaiInstructions' in importedSettings) {
         if (openaiInstructionsTextarea) {
@@ -2052,6 +2079,7 @@ function applyImportedSettings(importedSettings) {
         }
     }
     if ('openaiTTSModel' in importedSettings && openaiTTSModelSelect) {
+        if (activePlayback && (importedSettings.openaiTTSModel === BROWSER_TTS_MODEL) !== activePlayback.browserVoiceMode) stopPlayback();
         applySelectValueWithWarning(openaiTTSModelSelect, importedSettings.openaiTTSModel, 'TTS model');
         try {
             localStorage.setItem(OPENAI_TTS_MODEL_STORAGE, openaiTTSModelSelect.value || '');
@@ -2060,7 +2088,7 @@ function applyImportedSettings(importedSettings) {
     }
 
     saveSettings();
-    updateVoiceInstructionsUI();
+    updatePlaybackVoiceUI();
 
     return missing;
 }
@@ -2129,6 +2157,7 @@ function setPlaybackPaused(paused) {
         session.playAttempt++;
         saveCurrentPlaybackPosition(session);
         session.audio?.pause();
+        if (session.utterance) window.speechSynthesis.pause();
         logActivity('⏸️ Playback paused');
     } else {
         session.resume?.();
@@ -2136,12 +2165,14 @@ function setPlaybackPaused(paused) {
         session.resumePromise = null;
         // If still buffering, the playback loop will start audio when ready.
         if (session.audio) playSessionAudio(session);
+        else if (session.utterance) window.speechSynthesis.resume();
         logActivity('▶️ Playback resumed');
     }
     updatePlayButtonState();
 }
 
 function currentPlaybackChar(session) {
+    if (session.utterance) return session.speechPosition;
     const {audio, chunk} = session;
     if (!audio || !chunk) return null;
     const progress = Number.isFinite(audio.duration) && audio.duration > 0
@@ -2155,6 +2186,8 @@ function saveCurrentPlaybackPosition(session) {
 }
 
 function startBackgroundGenerationAfter(idx) {
+    // Background work must never prompt for an API key or try to generate offline.
+    if (navigator.onLine === false || !getApiKey()) return;
     const nextIdx = idx + 1;
     if (!outline[idx]?.chapterText || !outline[nextIdx] || outline[nextIdx].chapterText) return;
     if (activePlayback && activePlayback.chapterIdx !== idx) return;
@@ -2188,6 +2221,7 @@ function runQueuedPrefetch() {
 async function ensurePlaybackOutline(session) {
     while (!outline.length) {
         session.check();
+        if (navigator.onLine === false) throw new Error('No story is saved. Connect to the internet to generate or import a story.');
         if (isGenerating) {
             const pending = chapterGenerationPromise || outlineGenerationPromise;
             const requestedOutline = generationRevision === storyRevision && !!outlineGenerationPromise;
@@ -2208,6 +2242,9 @@ async function ensurePlaybackOutline(session) {
 async function ensurePlaybackChapter(session, idx) {
     while (outline[idx] && !outline[idx].chapterText) {
         session.check();
+        if (navigator.onLine === false) {
+            throw new Error('This chapter has not been generated. Reconnect to generate its text.');
+        }
         if (isGenerating) {
             const requestedChapter = generationRevision === storyRevision && generatingChapterIndex === idx;
             const pending = chapterGenerationPromise || outlineGenerationPromise;
@@ -2256,7 +2293,8 @@ async function runPlayback(session, startChar) {
             await session.waitUntilResumed();
             selectOutlineIndex(idx, false);
             startBackgroundGenerationAfter(idx);
-            await speakChapterWithOpenAI(session, idx, startChar);
+            if (session.browserVoiceMode) await speakChapterWithBrowserVoice(session, idx, startChar);
+            else await speakChapterWithOpenAI(session, idx, startChar);
             session.check();
             clearTTSHighlights();
             logActivity(`✅ Finished speaking chapter ${idx + 1}: "${outline[idx].title}"`);
@@ -2284,6 +2322,126 @@ async function runPlayback(session, startChar) {
     }
 }
 
+// Browser engines may stop unexpectedly on very long utterances. Use small
+// paragraph-preserving chunks and keep character offsets in the original text.
+function buildBrowserSpeechChunks(paragraphs, startChar, text) {
+    const chunks = [];
+    const maxLength = 400;
+    for (const paragraph of paragraphs) {
+        if (paragraph.end <= startChar) continue;
+        let start = Math.max(paragraph.start, startChar);
+        while (start < paragraph.end) {
+            while (start < paragraph.end && /\s/.test(text[start])) start++;
+            if (start >= paragraph.end) break;
+            let end = Math.min(start + maxLength, paragraph.end);
+            if (end < paragraph.end) {
+                // Prefer a whitespace boundary; hard-split unusually long words.
+                const space = text.slice(start, end).search(/\s\S*$/);
+                if (space > 0) end = start + space;
+            }
+            chunks.push({start, end, text: text.slice(start, end)});
+            start = end;
+        }
+    }
+    return chunks;
+}
+
+async function speakChapterWithBrowserVoice(session, idx, startChar = 0) {
+    session.check();
+    const synth = window.speechSynthesis;
+    if (!synth || !window.SpeechSynthesisUtterance) {
+        throw new Error('Browser speech synthesis is not available on this device.');
+    }
+    const voice = availableBrowserVoices().find(v => browserVoiceId(v) === openaiVoiceSelect.value);
+    if (!voice) throw new Error('Select an available browser voice.');
+    if (navigator.onLine === false && !voiceAvailableOffline(voice)) {
+        throw new Error('This browser voice needs internet. Select a local voice.');
+    }
+    const text = outline[idx].chapterText;
+    const paragraphs = splitTextIntoParagraphs(text);
+    const normalizedStart = normalizeStartCharToParagraph(paragraphs,
+        startChar > 0 && startChar < text.length ? startChar : 0);
+    const chunks = buildBrowserSpeechChunks(paragraphs, normalizedStart, text);
+    if (!chunks.length) throw new Error('No readable chapter text');
+
+    logActivity(`🔊 Speaking chapter ${idx + 1} using browser voice "${voice.name}"`);
+    for (const chunk of chunks) {
+        await session.waitUntilResumed();
+        session.check();
+        if (navigator.onLine === false && !voiceAvailableOffline(voice)) {
+            throw new Error('This browser voice needs internet. Select a local voice.');
+        }
+        saveReadingPosition(idx, chunk.start);
+        await speakBrowserChunk(session, synth, voice, chunk);
+        session.check();
+    }
+}
+
+async function speakBrowserChunk(session, synth, voice, chunk) {
+    session.check();
+    const utterance = new SpeechSynthesisUtterance(chunk.text);
+    utterance.voice = voice;
+    utterance.lang = voice.lang;
+    session.utterance = utterance; // Retain a strong reference until completion.
+    session.speechPosition = chunk.start;
+    session.phase = 'playing';
+    updatePlayButtonState();
+    if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(chunk.start);
+
+    try {
+        await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = error => {
+                if (settled) return;
+                settled = true;
+                session.signal.removeEventListener('abort', abort);
+                utterance.onend = utterance.onerror = utterance.onboundary = null;
+                if (error) reject(error);
+                else resolve();
+            };
+            const abort = () => {
+                // Settle and detach before cancel(), which can itself fire events.
+                finish(new DOMException('Playback cancelled', 'AbortError'));
+                synth.cancel();
+                if (synth.paused) synth.resume();
+            };
+            session.signal.addEventListener('abort', abort, {once: true});
+            let lastSaveTime = Date.now();
+            utterance.onboundary = event => {
+                if (!session.isCurrent() || session.utterance !== utterance) return;
+                if (!Number.isFinite(event.charIndex)) return;
+                const char = Math.min(chunk.end - 1, chunk.start + Math.max(0, event.charIndex));
+                session.speechPosition = char;
+                if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(char);
+                if (Date.now() - lastSaveTime > 10000) {
+                    saveReadingPosition(session.chapterIdx, char);
+                    lastSaveTime = Date.now();
+                }
+            };
+            utterance.onend = () => finish();
+            utterance.onerror = event => finish(new Error('Browser speech failed: ' + (event.error || 'unknown error')));
+            try {
+                if (synth.paused && !session.paused) synth.resume();
+                synth.speak(utterance);
+                if (session.paused) synth.pause();
+            } catch (error) {
+                finish(error);
+            }
+        });
+    } catch (error) {
+        saveCurrentPlaybackPosition(session);
+        throw error;
+    } finally {
+        // Never cancel the global synthesizer here: another session may already
+        // be speaking. Stop/switch explicitly aborts the old utterance instead.
+        if (session.utterance === utterance) {
+            session.utterance = null;
+            session.speechPosition = null;
+        }
+    }
+}
+
+
 async function speakChapterWithOpenAI(session, idx, startChar = 0) {
     session.check();
     const item = outline[idx];
@@ -2298,6 +2456,7 @@ async function speakChapterWithOpenAI(session, idx, startChar = 0) {
         const entered = prompt('OpenAI API key not found. Please enter it:');
         if (entered) setApiKey(entered.trim());
         key = getApiKey();
+        if (key) refreshModelLists();
     }
     if (!key) throw new Error('OpenAI API key required for OpenAI TTS');
 
