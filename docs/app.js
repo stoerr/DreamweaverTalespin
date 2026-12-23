@@ -210,14 +210,20 @@ function loadStoryState() {
         storySubtitle = state.storySubtitle || null;
         storyDescription = state.storyDescription || null;
         storyCharacters = state.storyCharacters || null;
-        selectedIndex = state.selectedIndex || null;
+        selectedIndex = Number.isInteger(state.selectedIndex) && outline[state.selectedIndex]
+            ? state.selectedIndex : null;
 
         renderOutline();
-        if (selectedIndex !== null && outline[selectedIndex]) {
-            selectOutlineIndex(selectedIndex);
+        // An explicit URL chapter takes precedence over the stored selection.
+        const linkedIndex = chapterIndexFromAnchor();
+        const initialIndex = outline[linkedIndex] ? linkedIndex : selectedIndex;
+        if (initialIndex !== null) {
+            selectOutlineIndex(initialIndex, true, 'replace');
         } else if (outline.length > 0) {
+            updateChapterAnchor(null, 'replace');
             showMessageInChapterContainer('<div class="placeholder">Story loaded. Select a chapter to view or generate.</div>');
         }
+        // With no outline yet, leave a chapter anchor intact until a story is available.
 
         const date = state.timestamp ? new Date(state.timestamp).toLocaleString() : 'unknown';
         logActivity(`📂 Story state loaded from local storage (saved: ${date})`);
@@ -415,6 +421,7 @@ function resetStory() {
     storyDescription = null;
     storyCharacters = null;
     selectedIndex = null;
+    updateChapterAnchor(null, 'replace');
 
     renderOutline();
     showMessageInChapterContainer('<div class="placeholder">Story reset. Generate a new outline to start.</div>');
@@ -1270,6 +1277,7 @@ async function performGenerateOutline(foreground, revision) {
         if (revision !== storyRevision) return;
         // A user could have started reading the old outline while a replacement
         // was in flight. Never let that session continue into the replacement.
+        const linkedIndex = outline.length ? null : chapterIndexFromAnchor();
         if (outline.length && activePlayback) stopPlayback();
         storyTitle = result.title;
         storySubtitle = result.subtitle;
@@ -1280,7 +1288,12 @@ async function performGenerateOutline(foreground, revision) {
         clearReadingPosition();
         resetChapterAudioDownload();
         renderOutline();
-        if (foreground) showMessageInChapterContainer('<div class="placeholder">Outline generated. Select a chapter to generate it.</div>');
+        if (outline[linkedIndex]) {
+            selectOutlineIndex(linkedIndex, false, 'replace');
+        } else {
+            updateChapterAnchor(null, 'replace');
+            if (foreground) showMessageInChapterContainer('<div class="placeholder">Outline generated. Select a chapter to generate it.</div>');
+        }
         logActivity(`✅ Outline generated successfully: "${storyTitle}" with ${outline.length} chapters`);
         saveStoryState(); // Save after successful generation
         return outline;
@@ -1325,6 +1338,71 @@ resetPromptsBtn.addEventListener('click', () => {
     logActivity('✅ System prompts reset to defaults');
 });
 
+// Chapter URL fragments are one-based; internal chapter indices are zero-based.
+function chapterIndexFromAnchor() {
+    const match = /^#([1-9]\d*)$/.exec(window.location.hash);
+    if (!match) return null;
+    const chapter = Number(match[1]);
+    return Number.isSafeInteger(chapter) ? chapter - 1 : null;
+}
+
+function updateChapterAnchor(idx, mode = 'push') {
+    const hash = idx === null ? '' : '#' + (idx + 1);
+    // Rendering the same chapter again (e.g. after generation), or following
+    // an existing history entry, must not create another history entry.
+    if (window.location.hash === hash) return;
+    const url = new URL(window.location.href);
+    url.hash = hash;
+    try {
+        if (mode === 'replace') window.history.replaceState(window.history.state, '', url.href);
+        else window.history.pushState(window.history.state, '', url.href);
+    } catch (error) {
+        console.warn('Could not update chapter URL:', error);
+    }
+}
+
+// Use the same switching behavior for outline clicks and browser navigation.
+function navigateToChapter(idx) {
+    if (!outline[idx]) return;
+    if (activePlayback) {
+        if (activePlayback.chapterIdx !== idx) startPlayback(idx);
+    } else {
+        selectOutlineIndex(idx);
+    }
+}
+
+function handleChapterLocationChange() {
+    if (!window.location.hash) {
+        if (selectedIndex === null && !activePlayback) return;
+        stopPlayback();
+        selectedIndex = null;
+        currentParagraphs = [];
+        currentParagraphChapterIdx = null;
+        renderOutline();
+        if (outline.length) {
+            showMessageInChapterContainer('<div class="placeholder">Select a chapter to generate or play.</div>');
+            saveStoryState();
+        }
+        return;
+    }
+
+    // A deep link may arrive before an outline has been loaded or generated.
+    if (!outline.length) return;
+    const idx = chapterIndexFromAnchor();
+    if (!outline[idx]) {
+        // Ignore invalid/out-of-range chapters and keep the current selection.
+        updateChapterAnchor(selectedIndex, 'replace');
+        return;
+    }
+
+    // Browsers may fire both popstate and hashchange for the same traversal.
+    if (idx === selectedIndex && (!activePlayback || activePlayback.chapterIdx === idx)) return;
+    navigateToChapter(idx); // The fragment already matches; no pushState.
+}
+
+window.addEventListener('popstate', handleChapterLocationChange);
+window.addEventListener('hashchange', handleChapterLocationChange);
+
 function renderOutline() {
     outlineList.innerHTML = '';
     if (!outline.length) {
@@ -1366,24 +1444,22 @@ function renderOutline() {
     outline.forEach((item, idx) => {
         const el = document.createElement('button');
         el.type = 'button';
+        el.id = String(idx + 1); // Native one-based chapter anchor.
         el.className = 'list-group-item list-group-item-action';
         el.innerHTML = `<strong>${idx + 1}. ${escapeHtml(item.title)}</strong><div class="small text-muted">${escapeHtml(item.description)}</div>`;
         // Chapter details as hover tooltip, falling back to the chapter title
         el.title = item.details || `Select chapter ${idx + 1}: ${item.title}`;
-        el.addEventListener('click', () => {
-            if (activePlayback) {
-                if (activePlayback.chapterIdx !== idx) startPlayback(idx);
-            } else {
-                selectOutlineIndex(idx);
-            }
-        });
+        el.addEventListener('click', () => navigateToChapter(idx));
         outlineList.appendChild(el);
     });
 }
 
-function selectOutlineIndex(idx, prefetch = true) {
+function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
     if (!outline[idx]) return;
+    const selectionChanged = selectedIndex !== idx;
     selectedIndex = idx;
+    updateChapterAnchor(idx, historyMode);
+    if (selectionChanged) saveStoryState();
     // highlight selection - account for metadata div at index 0 if present
     const metadataOffset = (storyTitle || storySubtitle || storyDescription || (storyCharacters && storyCharacters.length)) ? 1 : 0;
     Array.from(outlineList.children).forEach((c, i) => {
@@ -1852,6 +1928,7 @@ function applyImportedStoryData(payload) {
 
     const importedStory = payload.storyState;
     if (importedStory && Array.isArray(importedStory.outline)) {
+        const linkedIndex = outline.length ? null : chapterIndexFromAnchor();
         invalidateStoryPlayback();
         resetChapterAudioDownload();
         outline = importedStory.outline;
@@ -1866,11 +1943,15 @@ function applyImportedStoryData(payload) {
         }
 
         renderOutline();
-        if (selectedIndex !== null) {
-            selectOutlineIndex(selectedIndex);
+        const initialIndex = outline[linkedIndex] ? linkedIndex : selectedIndex;
+        if (initialIndex !== null) {
+            selectOutlineIndex(initialIndex, true, 'replace');
         } else if (outline.length > 0) {
+            updateChapterAnchor(null, 'replace');
             showMessageInChapterContainer('<div class="placeholder">Story imported. Select a chapter to view or generate.</div>');
         } else {
+            // Keep a pending deep link only when there was no previous outline.
+            if (linkedIndex === null) updateChapterAnchor(null, 'replace');
             showMessageInChapterContainer('<div class="placeholder">Story imported but no outline entries found.</div>');
         }
         saveStoryState();
