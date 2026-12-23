@@ -99,7 +99,11 @@ let selectedIndex = null;
 let isGenerating = false;
 let generatingChapterIndex = null; // Track which chapter is being generated
 let chapterGenerationPromise = null; // Promise for the current chapter generation
-let playingIndex = null;
+let outlineGenerationPromise = null;
+let generationRevision = null;
+let storyRevision = 0;
+let activePlayback = null;
+let queuedPrefetch = null;
 let currentParagraphs = [];
 let currentParagraphChapterIdx = null;
 let currentHighlightedParagraphIndex = null;
@@ -107,33 +111,63 @@ let isGeneratingWholeStory = false;
 let downloadableChapterUrl = null;
 let downloadableChapterFilename = null;
 
-// OpenAI audio playback element (when using OpenAI TTS)
-let openaiAudio = null; // HTMLAudioElement
-let openaiAudioUrl = null; // object URL for current audio blob
-
-function cleanupOpenAIAudio() {
-    if (openaiAudio) {
-        try {
-            openaiAudio.pause();
-        } catch (e) {
-        }
-        openaiAudio = null;
+// Only the active session may render, play audio or update reading progress.
+class PlaybackSession {
+    constructor(chapterIdx) {
+        this.chapterIdx = chapterIdx;
+        this.controller = new AbortController();
+        this.signal = this.controller.signal;
+        this.paused = false;
+        this.phase = 'buffering';
+        this.audio = null;
+        this.chunk = null;
+        this.playAttempt = 0;
+        this.rejectAudio = null;
+        this.resume = null;
+        this.resumePromise = null;
     }
-    if (openaiAudioUrl) {
-        try {
-            URL.revokeObjectURL(openaiAudioUrl);
-        } catch (e) {
-        }
-        openaiAudioUrl = null;
+
+    isCurrent() {
+        return activePlayback === this && !this.signal.aborted;
+    }
+
+    check() {
+        if (!this.isCurrent()) throw new DOMException('Playback cancelled', 'AbortError');
+    }
+
+    // Stop waiting immediately on cancellation, even for shared chapter generation
+    // or a network operation that does not honor AbortSignal.
+    wait(promise) {
+        return new Promise((resolve, reject) => {
+            const abort = () => {
+                this.signal.removeEventListener('abort', abort);
+                reject(new DOMException('Playback cancelled', 'AbortError'));
+            };
+            this.signal.addEventListener('abort', abort, {once: true});
+            Promise.resolve(promise).then(
+                value => {
+                    this.signal.removeEventListener('abort', abort);
+                    if (this.isCurrent()) resolve(value);
+                    else abort();
+                },
+                error => {
+                    this.signal.removeEventListener('abort', abort);
+                    reject(error);
+                }
+            );
+            if (!this.isCurrent()) abort();
+        });
+    }
+
+    async waitUntilResumed() {
+        while (this.paused) await this.wait(this.resumePromise);
+        this.check();
     }
 }
 
-function isOpenAIPlaying() {
-    return !!(openaiAudio && !openaiAudio.paused && !openaiAudio.ended);
-}
-
-// Wake Lock object (null when not active)
+// Screen wake lock is shared across consecutive playback sessions.
 let wakeLock = null;
+let wakeLockRequest = null;
 
 // Helpers: API key stored only in localStorage; UI input removed per request
 function setApiKey(key) {
@@ -374,13 +408,13 @@ function prepareChapterAudioDownload(chapterIdx, buffers) {
 
 // Reset story (clear outline, chapters, and metadata)
 function resetStory() {
+    invalidateStoryPlayback();
     outline = [];
     storyTitle = null;
     storySubtitle = null;
     storyDescription = null;
     storyCharacters = null;
     selectedIndex = null;
-    playingIndex = null;
 
     renderOutline();
     showMessageInChapterContainer('<div class="placeholder">Story reset. Generate a new outline to start.</div>');
@@ -395,13 +429,16 @@ function resetStory() {
     resetChapterAudioDownload();
 }
 
-// Update play button enabled/disabled state depending on generation/speaking
+// A session is busy even while buffering, paused or waiting for chapter text.
 function updatePlayButtonState() {
     updateMediaSessionState();
-    if (!playBtn) return;
-    // Disabled if currently generating or OpenAI audio playing
-    const openaiPlaying = isOpenAIPlaying();
-    playBtn.disabled = !!isGenerating || openaiPlaying;
+    const session = activePlayback;
+    playBtn.disabled = !!session || isGenerating;
+    playBtn.textContent = session && !session.paused
+        ? (session.phase === 'buffering' ? 'Buffering…' : 'Playing…') : 'Play';
+    pauseBtn.disabled = !session;
+    pauseBtn.textContent = session?.paused ? 'Resume' : 'Pause';
+    stopBtn.disabled = !session;
 }
 
 // Replace a <select>'s options with ids from the OpenAI models API.
@@ -822,6 +859,12 @@ function applyChatElementChange(path, text, includeChapterTexts) {
     if (!target) {
         return {error: `"${path}" is not an existing text field of the outline`};
     }
+    const tokens = parseChatElementPath(path);
+    if (tokens[0] === 'chapters' && tokens[1] === activePlayback?.chapterIdx &&
+        CHAT_CHAPTER_FIELDS[tokens[2]] === 'chapterText') {
+        stopPlayback();
+        resetChapterAudioDownload();
+    }
     target.set(text);
     saveStoryState();
     renderOutline();
@@ -1131,53 +1174,66 @@ function getLanguageCode() {
     }
 }
 
-// Request a screen wake lock to keep the display on (works on supported Android browsers)
+// Request a screen wake lock without delaying playback or leaking a lock after Stop.
 async function requestWakeLock() {
-    if (!('wakeLock' in navigator)) return; // not supported
-    try {
-        // If already have one, don't re-request
-        if (wakeLock) return;
-        wakeLock = await navigator.wakeLock.request('screen');
-        console.log('Wake Lock acquired');
-        // If the lock is released by the UA (e.g., due to visibilitychange), clear reference
-        wakeLock.addEventListener('release', () => {
-            console.log('Wake Lock released by UA');
-            wakeLock = null;
-        });
-    } catch (err) {
-        console.warn('Could not acquire wake lock:', err && err.message ? err.message : err);
-        wakeLock = null;
-    }
-}
-
-// Release the wake lock if held
-async function releaseWakeLock() {
-    if (!wakeLock) return;
-    try {
-        await wakeLock.release();
-    } catch (err) {
-        console.warn('Error releasing wake lock:', err);
-    }
-    wakeLock = null;
-}
-
-// Try to re-request the wake lock if it was released when the page becomes visible again
-document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible') {
-        // attempt to re-acquire if speech is ongoing
-        if (isOpenAIPlaying()) {
+    if (!activePlayback || !('wakeLock' in navigator) || wakeLock) return;
+    if (!wakeLockRequest) {
+        wakeLockRequest = (async () => {
             try {
-                await requestWakeLock();
-            } catch (e) {
-                // ignore
+                const lock = await navigator.wakeLock.request('screen');
+                if (!activePlayback) {
+                    await lock.release();
+                    return;
+                }
+                wakeLock = lock;
+                lock.addEventListener('release', () => {
+                    if (wakeLock === lock) wakeLock = null;
+                });
+            } catch (err) {
+                console.warn('Could not acquire wake lock:', err);
             }
+        })().finally(() => { wakeLockRequest = null; });
+    }
+    await wakeLockRequest;
+}
+
+async function releaseWakeLock() {
+    const lock = wakeLock;
+    wakeLock = null;
+    if (lock) {
+        try {
+            await lock.release();
+        } catch (err) {
+            console.warn('Error releasing wake lock:', err);
         }
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && activePlayback) {
+        requestWakeLock();
     }
 });
 
 // Outline generation
-async function generateOutline(foreground = true) {
-    if (isGenerating) return;
+function generateOutline(foreground = true, forPlayback = false) {
+    if (isGenerating) return outlineGenerationPromise || Promise.resolve();
+    if (!forPlayback) invalidateStoryPlayback();
+    const revision = storyRevision;
+    generationRevision = revision;
+    const promise = performGenerateOutline(foreground, revision);
+    outlineGenerationPromise = promise.finally(() => {
+        outlineGenerationPromise = null;
+        generationRevision = null;
+        isGenerating = false;
+        generateOutlineBtn.disabled = false;
+        updatePlayButtonState();
+        runQueuedPrefetch();
+    });
+    return outlineGenerationPromise;
+}
+
+async function performGenerateOutline(foreground, revision) {
     isGenerating = true;
     updatePlayButtonState();
 
@@ -1187,8 +1243,6 @@ async function generateOutline(foreground = true) {
         if (entered) setApiKey(entered.trim());
         apiKey = getApiKey();
         if (!apiKey) {
-            isGenerating = false;
-            updatePlayButtonState();
             logError('Outline generation cancelled: No API key');
             return;
         }
@@ -1197,8 +1251,6 @@ async function generateOutline(foreground = true) {
     const storyPrompt = (storyPromptInput && storyPromptInput.value || '').trim();
     if (!storyPrompt) {
         if (foreground) alert('Please enter the story prompt.');
-        isGenerating = false;
-        updatePlayButtonState();
         logError('Outline generation cancelled: No story prompt');
         return;
     }
@@ -1215,25 +1267,29 @@ async function generateOutline(foreground = true) {
     try {
         const languageCode = getLanguageCode();
         const result = await window.StoryGenerator.generateOutline(apiKey, storyPrompt, systemPrompt, languageCode, selectedModel);
+        if (revision !== storyRevision) return;
+        // A user could have started reading the old outline while a replacement
+        // was in flight. Never let that session continue into the replacement.
+        if (outline.length && activePlayback) stopPlayback();
         storyTitle = result.title;
         storySubtitle = result.subtitle;
         storyDescription = result.description;
         storyCharacters = result.characters;
         outline = result.chapters;
+        selectedIndex = null;
+        clearReadingPosition();
+        resetChapterAudioDownload();
         renderOutline();
         if (foreground) showMessageInChapterContainer('<div class="placeholder">Outline generated. Select a chapter to generate it.</div>');
         logActivity(`✅ Outline generated successfully: "${storyTitle}" with ${outline.length} chapters`);
         saveStoryState(); // Save after successful generation
         return outline;
     } catch (err) {
+        if (revision !== storyRevision) return;
         console.error(err);
         logError('Outline generation failed', err);
         if (foreground) showError('Failed to generate outline: ' + err.message);
         throw err;
-    } finally {
-        isGenerating = false;
-        generateOutlineBtn.disabled = false;
-        updatePlayButtonState();
     }
 }
 
@@ -1252,8 +1308,6 @@ newStoryBtn.addEventListener('click', () => {
     const confirmed = confirm('Are you sure you want to start a new story? This will clear the current outline and all generated chapters.');
     if (confirmed) {
         logActivity('🆕 New Story button pressed');
-        // Stop any ongoing playback
-        cleanupOpenAIAudio();
         resetStory();
     }
 });
@@ -1316,12 +1370,19 @@ function renderOutline() {
         el.innerHTML = `<strong>${idx + 1}. ${escapeHtml(item.title)}</strong><div class="small text-muted">${escapeHtml(item.description)}</div>`;
         // Chapter details as hover tooltip, falling back to the chapter title
         el.title = item.details || `Select chapter ${idx + 1}: ${item.title}`;
-        el.addEventListener('click', () => selectOutlineIndex(idx));
+        el.addEventListener('click', () => {
+            if (activePlayback) {
+                if (activePlayback.chapterIdx !== idx) startPlayback(idx);
+            } else {
+                selectOutlineIndex(idx);
+            }
+        });
         outlineList.appendChild(el);
     });
 }
 
-function selectOutlineIndex(idx) {
+function selectOutlineIndex(idx, prefetch = true) {
+    if (!outline[idx]) return;
     selectedIndex = idx;
     // highlight selection - account for metadata div at index 0 if present
     const metadataOffset = (storyTitle || storySubtitle || storyDescription || (storyCharacters && storyCharacters.length)) ? 1 : 0;
@@ -1336,14 +1397,14 @@ function selectOutlineIndex(idx) {
         const wrappedText = wrapTextForHighlighting(item.chapterText, idx);
         showMessageInChapterContainer(`<h4>${escapeHtml(item.title)}</h4><div id="chapter-text">${wrappedText}</div>`);
         // A chapter is displayed: generate the next one in the background if it doesn't exist yet
-        if (!isGeneratingWholeStory) startBackgroundGenerationAfter(idx);
+        if (prefetch && !isGeneratingWholeStory) startBackgroundGenerationAfter(idx);
     } else {
         showMessageInChapterContainer(`<h4>${escapeHtml(item.title)}</h4><div class="placeholder">No chapter generated yet. Click "Generate Selected Chapter".</div><p class="small text-muted">${escapeHtml(item.description)}</p>`);
     }
 }
 
 if (chapterContainer) {
-    chapterContainer.addEventListener('dblclick', async (event) => {
+    chapterContainer.addEventListener('dblclick', (event) => {
         const paragraphEl = event.target.closest('.chapter-paragraph');
         if (!paragraphEl) return;
         if (selectedIndex === null) return;
@@ -1353,13 +1414,7 @@ if (chapterContainer) {
         const startChar = parseInt(paragraphEl.dataset.start || '0', 10) || 0;
         logActivity(`🎯 Starting playback from paragraph in chapter ${selectedIndex + 1} (char ${startChar})`);
 
-        try {
-            await requestWakeLock();
-        } catch (e) {
-        }
-
-        playingIndex = selectedIndex;
-        speakChapter(selectedIndex, startChar);
+        startPlayback(selectedIndex, startChar);
     });
 }
 
@@ -1371,7 +1426,12 @@ generateChapterBtn.addEventListener('click', async () => {
         return;
     }
     logActivity(`📝 Generate Selected Chapter button pressed for chapter ${selectedIndex + 1}`);
-    await generateChapter(selectedIndex, true);
+    if (activePlayback?.chapterIdx === selectedIndex) stopPlayback();
+    try {
+        await generateChapter(selectedIndex, true);
+    } catch (err) {
+        // generateChapter already reports the failure.
+    }
 });
 
 generateNextBgBtn.addEventListener('click', async () => {
@@ -1402,6 +1462,7 @@ if (generateWholeStoryBtn) {
             logActivity('❌ Generate whole story failed: No outline');
             return;
         }
+        const revision = storyRevision;
         const chaptersToGenerate = outline
             .map((chapter, idx) => (!chapter || chapter.chapterText ? null : idx))
             .filter(idx => idx !== null);
@@ -1413,65 +1474,73 @@ if (generateWholeStoryBtn) {
 
         logActivity('📚 Generate Whole Story button pressed');
         setWholeStoryGenerationState(true);
-        showMessageInChapterContainer('<div class="d-flex align-items-center"><strong>Generating all chapters…</strong><div class="spinner-border ms-3" role="status" aria-hidden="true"></div></div>');
+        if (!activePlayback) showMessageInChapterContainer('<div class="d-flex align-items-center"><strong>Generating all chapters…</strong><div class="spinner-border ms-3" role="status" aria-hidden="true"></div></div>');
 
         try {
             for (const idx of chaptersToGenerate) {
-                await generateChapter(idx, true);
+                while (revision === storyRevision) {
+                    if (isGenerating) {
+                        await (chapterGenerationPromise || outlineGenerationPromise);
+                    } else {
+                        const requested = activePlayback?.chapterIdx;
+                        if (requested === idx || !outline[requested] || outline[requested].chapterText) break;
+                        await generateChapter(requested, true);
+                        if (revision === storyRevision && !outline[requested].chapterText) {
+                            throw new Error('Requested playback chapter was not generated');
+                        }
+                    }
+                }
+                if (revision !== storyRevision) return;
+                if (!outline[idx].chapterText) await generateChapter(idx, !activePlayback);
+                if (revision !== storyRevision) return;
+                if (!outline[idx].chapterText) throw new Error('Chapter generation did not complete');
             }
             logActivity('🎉 Whole story generation completed');
         } catch (err) {
             console.error('Whole story generation failed', err);
             logError('Whole story generation failed', err);
-            showError('Whole story generation failed: ' + err.message);
+            if (revision === storyRevision && !activePlayback) showError('Whole story generation failed: ' + err.message);
         } finally {
             setWholeStoryGenerationState(false);
-            if (selectedIndex !== null && outline[selectedIndex] && outline[selectedIndex].chapterText) {
+            if (revision === storyRevision && !activePlayback && selectedIndex !== null && outline[selectedIndex] && outline[selectedIndex].chapterText) {
                 selectOutlineIndex(selectedIndex);
             }
         }
     });
 }
 
-async function generateChapter(idx, foreground = true, options = {}) {
+function generateChapter(idx, foreground = true, options = {}) {
     // If this exact chapter is already being generated, return the existing promise
-    if (generatingChapterIndex === idx && chapterGenerationPromise) {
+    if (generationRevision === storyRevision && generatingChapterIndex === idx && chapterGenerationPromise) {
         logActivity(`⏳ Chapter ${idx + 1} generation already in progress, waiting...`);
         return chapterGenerationPromise;
     }
 
     if (isGenerating) {
         logActivity(`⚠️ Another chapter is being generated, please wait...`);
-        return;
+        return Promise.resolve();
     }
 
+    const revision = storyRevision;
+    const item = outline[idx];
+    if (!item) return Promise.resolve();
     isGenerating = true;
     generatingChapterIndex = idx;
+    generationRevision = revision;
     updatePlayButtonState();
 
     // Create the generation promise
-    chapterGenerationPromise = (async () => {
+    chapterGenerationPromise = Promise.resolve().then(async () => {
+        if (revision !== storyRevision) return;
         let apiKey = getApiKey();
         if (!apiKey) {
             const entered = prompt('OpenAI API key not found. Please enter it:');
             if (entered) setApiKey(entered.trim());
             apiKey = getApiKey();
             if (!apiKey) {
-                isGenerating = false;
-                generatingChapterIndex = null;
-                updatePlayButtonState();
                 logError('Chapter generation cancelled: No API key');
                 return;
             }
-        }
-
-        const item = outline[idx];
-        if (!item) {
-            isGenerating = false;
-            generatingChapterIndex = null;
-            updatePlayButtonState();
-            logError(`Chapter generation failed: No item at index ${idx}`);
-            return;
         }
 
         let systemPrompt = (chapterSystemPromptInput.value || '').trim();
@@ -1481,7 +1550,9 @@ async function generateChapter(idx, foreground = true, options = {}) {
         const mode = foreground ? 'foreground' : 'background';
         logActivity(`📝 Starting chapter generation (${mode}): ${idx + 1}. "${item.title}" with model: ${selectedModel}`);
 
-        if (foreground) showMessageInChapterContainer('<div class="d-flex align-items-center"><strong>Generating chapter…</strong><div class="spinner-border ms-3" role="status" aria-hidden="true"></div></div>');
+        if (foreground && (!activePlayback || activePlayback.chapterIdx === idx)) {
+            showMessageInChapterContainer('<div class="d-flex align-items-center"><strong>Generating chapter…</strong><div class="spinner-border ms-3" role="status" aria-hidden="true"></div></div>');
+        }
 
         try {
             const languageCode = getLanguageCode();
@@ -1508,217 +1579,93 @@ async function generateChapter(idx, foreground = true, options = {}) {
                 selectedModel
             );
 
+            if (revision !== storyRevision || outline[idx] !== item) return;
             item.chapterText = resp;
 
-            if (selectedIndex === idx) selectOutlineIndex(idx); // also queues prefetch of the next chapter
+            if (selectedIndex === idx && (!activePlayback || activePlayback.chapterIdx === idx)) {
+                selectOutlineIndex(idx); // also queues prefetch of the next chapter
+            }
             logActivity(`✅ Chapter ${idx + 1} generated successfully (${mode}): "${item.title}"`);
             saveStoryState(); // Save after successful generation
             return resp;
         } catch (err) {
+            if (revision !== storyRevision) return;
             console.error(err);
             logError(`Chapter ${idx + 1} generation failed (${mode})`, err);
-            if (foreground) showError('Failed to generate chapter: ' + err.message);
+            if (foreground && selectedIndex === idx && (!activePlayback || activePlayback.chapterIdx === idx)) {
+                showError('Failed to generate chapter: ' + err.message);
+            }
             throw err;
-        } finally {
-            isGenerating = false;
-            generatingChapterIndex = null;
-            chapterGenerationPromise = null;
-            updatePlayButtonState();
-            runQueuedPrefetch();
         }
-    })();
+    }).finally(() => {
+        isGenerating = false;
+        generatingChapterIndex = null;
+        chapterGenerationPromise = null;
+        generationRevision = null;
+        updatePlayButtonState();
+        runQueuedPrefetch();
+    });
 
     return chapterGenerationPromise;
 }
 
-// Playback controls
-playBtn.addEventListener('click', async () => {
+// All entry points operate on the same session, including double-click and media keys.
+playBtn.addEventListener('click', () => {
+    if (activePlayback || isGenerating) return;
     logActivity('▶️ Play button pressed');
-    // Request wake lock before playing (best-effort)
-    try {
-        await requestWakeLock();
-    } catch (e) {
-        // ignore failures; playback should still proceed
-    }
-
-    // If there's no outline yet, generate it first (foreground so user sees spinner)
-    if (!outline.length) {
-        logActivity('📋 No outline found, generating...');
-        try {
-            await generateOutline(true);
-        } catch (e) {
-            // generation failed or was canceled; ensure UI state is consistent and bail
-            updatePlayButtonState();
-            return;
-        }
-        if (!outline.length) {
-            // still no outline (user may have cancelled); nothing to play
-            updatePlayButtonState();
-            return;
-        }
-    }
-
-    // disable play immediately while generation/prepare starts
-    playBtn.disabled = true;
-
-    if (playingIndex === null) {
-        if (selectedIndex !== null) playingIndex = selectedIndex;
-        else playingIndex = outline.findIndex(o => o.chapterText) !== -1 ? outline.findIndex(o => o.chapterText) : 0;
-    }
-
-    if (playingIndex >= outline.length) return;
-
-    if (!outline[playingIndex] || !outline[playingIndex].chapterText) {
-        logActivity(`📝 Chapter ${playingIndex + 1} not generated, generating now...`);
-        try {
-            await generateChapter(playingIndex, true);
-        } catch (e) {
-            updatePlayButtonState();
-            return;
-        }
-    }
-
-    speakChapter(playingIndex);
+    startPlayback(selectedIndex);
 });
 
-// Continue button - resume from saved reading position
-continueBtn.addEventListener('click', async () => {
+continueBtn.addEventListener('click', () => {
     logActivity('⏩ Continue button pressed');
-
-    // Request wake lock before playing (best-effort)
-    try {
-        await requestWakeLock();
-    } catch (e) {
-        // ignore failures; playback should still proceed
-    }
-
-    // Load saved reading position
-    const savedPosition = loadReadingPosition();
-
-    if (savedPosition === null) {
-        logActivity('⚠️ No saved reading position found, starting from beginning');
-        // Fall back to Play button behavior
-        playBtn.click();
-        return;
-    }
-
-    // If there's no outline yet, generate it first
-    if (!outline.length) {
-        logActivity('📋 No outline found, generating...');
-        try {
-            await generateOutline(true);
-        } catch (e) {
-            updatePlayButtonState();
-            return;
-        }
-        if (!outline.length) {
-            updatePlayButtonState();
-            return;
-        }
-    }
-
-    // Validate saved position
-    if (savedPosition.chapter >= outline.length) {
-        logActivity(`⚠️ Saved position (chapter ${savedPosition.chapter + 1}) is beyond current outline, starting from beginning`);
-        playingIndex = 0;
+    if (activePlayback) saveCurrentPlaybackPosition(activePlayback);
+    const position = loadReadingPosition();
+    if (!position) {
+        startPlayback(selectedIndex);
     } else {
-        playingIndex = savedPosition.chapter;
-        if (savedPosition.char > 0) {
-            logActivity(`📖 Resuming from saved position: chapter ${playingIndex + 1}, character ${savedPosition.char}`);
-        } else {
-            logActivity(`📖 Resuming from saved position: chapter ${playingIndex + 1}`);
-        }
-    }
-
-    // disable play immediately while generation/prepare starts
-    playBtn.disabled = true;
-
-    if (!outline[playingIndex] || !outline[playingIndex].chapterText) {
-        logActivity(`📝 Chapter ${playingIndex + 1} not generated, generating now...`);
-        try {
-            await generateChapter(playingIndex, true);
-        } catch (e) {
-            updatePlayButtonState();
-            return;
-        }
-    }
-
-    speakChapter(playingIndex, savedPosition.char);
-});
-
-pauseBtn.addEventListener('click', () => {
-    logActivity('⏸️ Pause/Resume button pressed');
-    if (openaiAudio) {
-        if (openaiAudio.paused) openaiAudio.play();
-        else openaiAudio.pause();
+        startPlayback(position.chapter, position.char);
     }
 });
 
-// Headset / lock-screen media keys: one press pauses, the next press resumes.
-// Registering these handlers lets the OS route the headset button to this page.
+pauseBtn.addEventListener('click', togglePlaybackPause);
+stopBtn.addEventListener('click', () => {
+    logActivity('⏹️ Stop button pressed');
+    stopPlayback();
+});
+
 function setupMediaSession() {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
-    const resume = () => {
-        if (openaiAudio && openaiAudio.paused) {
-            logActivity('▶️ Resume requested by media control');
-            openaiAudio.play().catch(() => {});
-        }
-    };
-    const pause = () => {
-        if (openaiAudio && !openaiAudio.paused) {
-            logActivity('⏸️ Pause requested by media control');
-            openaiAudio.pause();
-        }
-    };
-    const toggle = () => {
-        if (!openaiAudio) return;
-        if (openaiAudio.paused) resume();
-        else pause();
-    };
-    try {
-        ms.setActionHandler('play', resume);
-        ms.setActionHandler('pause', pause);
-        ms.setActionHandler('playpause', toggle);
-        ms.setActionHandler('stop', () => stopBtn.click());
-    } catch (e) {
-        // Some browsers do not support every action; ignore unsupported ones.
+    // Register separately: an unsupported action must not prevent Stop registration.
+    for (const [action, handler] of Object.entries({
+        play: () => setPlaybackPaused(false),
+        pause: () => setPlaybackPaused(true),
+        playpause: togglePlaybackPause,
+        stop: () => stopPlayback()
+    })) {
+        try {
+            ms.setActionHandler(action, handler);
+        } catch (e) { /* unsupported media action */ }
     }
 }
 
 function updateMediaSessionState() {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
-    if (!openaiAudio) {
+    const session = activePlayback;
+    if (!session) {
         ms.playbackState = 'none';
         return;
     }
     if (!ms.metadata && typeof MediaMetadata !== 'undefined') {
         try {
             ms.metadata = new MediaMetadata({title: 'Dreamweaver Talespin', artist: 'Dreamweaver Talespin'});
-        } catch (e) {
-        }
+        } catch (e) { /* optional metadata */ }
     }
-    ms.playbackState = openaiAudio.paused ? 'paused' : 'playing';
+    ms.playbackState = session.paused ? 'paused' : 'playing';
 }
 
 setupMediaSession();
-
-stopBtn.addEventListener('click', async () => {
-    logActivity('⏹️ Stop button pressed');
-    // Clear any TTS highlights
-    clearTTSHighlights();
-    
-    cleanupOpenAIAudio();
-    playingIndex = null;
-    // Release wake lock when stopping playback
-    try {
-        await releaseWakeLock();
-    } catch (e) {
-        // ignore
-    }
-    updatePlayButtonState();
-});
 
 // Copy whole story to clipboard
 copyStoryBtn.addEventListener('click', async () => {
@@ -1905,6 +1852,8 @@ function applyImportedStoryData(payload) {
 
     const importedStory = payload.storyState;
     if (importedStory && Array.isArray(importedStory.outline)) {
+        invalidateStoryPlayback();
+        resetChapterAudioDownload();
         outline = importedStory.outline;
         storyTitle = importedStory.storyTitle || null;
         storySubtitle = importedStory.storySubtitle || null;
@@ -1936,8 +1885,6 @@ function applyImportedStoryData(payload) {
         clearReadingPosition();
     }
 
-    cleanupOpenAIAudio();
-    playingIndex = null;
     updatePlayButtonState();
 
     if (missingSettings && missingSettings.length) {
@@ -2048,250 +1995,357 @@ function applySelectValueWithWarning(selectEl, value, label) {
     selectEl.value = targetValue;
 }
 
-function speakChapter(idx, startChar = 0) {
-    return speakChapterWithOpenAI(idx, startChar);
+// Cancel first, then install a new session synchronously, before any async work.
+function startPlayback(chapterIdx = null, startChar = 0) {
+    if (activePlayback && activePlayback.chapterIdx !== chapterIdx && chapterIdx !== null) {
+        logActivity(`⏭️ Switching playback to chapter ${chapterIdx + 1}`);
+    }
+    stopPlayback(true);
+    queuedPrefetch = null;
+    const session = new PlaybackSession(chapterIdx);
+    activePlayback = session;
+    if (chapterIdx !== null && outline[chapterIdx]) {
+        selectOutlineIndex(chapterIdx, false);
+        saveReadingPosition(chapterIdx, startChar);
+    }
+    updatePlayButtonState();
+    requestWakeLock();
+    runPlayback(session, startChar);
 }
 
-// Holds the one chapter index to prefetch once the current generation finishes (latest request wins)
-let queuedPrefetchIndex = null;
+function stopPlayback(keepWakeLock = false) {
+    const session = activePlayback;
+    if (session) {
+        saveCurrentPlaybackPosition(session);
+        activePlayback = null;
+        // The abort listener in playAudioChunk also settles the pending media promise
+        // and disposes the session's own audio element.
+        session.controller.abort();
+        session.resume?.();
+        clearTTSHighlights();
+    }
+    if (!keepWakeLock) releaseWakeLock();
+    updatePlayButtonState();
+}
+
+function invalidateStoryPlayback() {
+    stopPlayback();
+    storyRevision++;
+    queuedPrefetch = null;
+}
+
+function togglePlaybackPause() {
+    if (activePlayback) setPlaybackPaused(!activePlayback.paused);
+}
+
+function setPlaybackPaused(paused) {
+    const session = activePlayback;
+    if (!session || session.paused === paused) return;
+    session.paused = paused;
+    if (paused) {
+        session.resumePromise = new Promise(resolve => { session.resume = resolve; });
+        // Ignore the rejection of a play() attempt interrupted by pause().
+        session.playAttempt++;
+        saveCurrentPlaybackPosition(session);
+        session.audio?.pause();
+        logActivity('⏸️ Playback paused');
+    } else {
+        session.resume?.();
+        session.resume = null;
+        session.resumePromise = null;
+        // If still buffering, the playback loop will start audio when ready.
+        if (session.audio) playSessionAudio(session);
+        logActivity('▶️ Playback resumed');
+    }
+    updatePlayButtonState();
+}
+
+function currentPlaybackChar(session) {
+    const {audio, chunk} = session;
+    if (!audio || !chunk) return null;
+    const progress = Number.isFinite(audio.duration) && audio.duration > 0
+        ? Math.max(0, Math.min(1, audio.currentTime / audio.duration)) : 0;
+    return Math.min(chunk.end - 1, chunk.start + Math.floor((chunk.end - chunk.start) * progress));
+}
+
+function saveCurrentPlaybackPosition(session) {
+    const char = currentPlaybackChar(session);
+    if (session.isCurrent() && char !== null) saveReadingPosition(session.chapterIdx, char);
+}
 
 function startBackgroundGenerationAfter(idx) {
     const nextIdx = idx + 1;
-    if (nextIdx >= outline.length || outline[nextIdx].chapterText) return;
+    if (!outline[idx]?.chapterText || !outline[nextIdx] || outline[nextIdx].chapterText) return;
+    if (activePlayback && activePlayback.chapterIdx !== idx) return;
+    if (isGeneratingWholeStory) return;
     if (isGenerating) {
-        queuedPrefetchIndex = nextIdx;
-        logActivity(`⏳ Chapter ${nextIdx + 1} queued for background generation`);
+        queuedPrefetch = {idx: nextIdx, revision: storyRevision};
         return;
     }
     logActivity(`🔄 Starting background generation for chapter ${nextIdx + 1}`);
     generateChapter(nextIdx, false).catch(err => {
-        console.error('Background generation failed', err);
         logError(`Background generation of chapter ${nextIdx + 1} failed`, err);
     });
 }
 
 function runQueuedPrefetch() {
-    const idx = queuedPrefetchIndex;
-    queuedPrefetchIndex = null;
-    if (idx === null) return;
-    // Defer so we don't re-enter generateChapter from inside its own finally block
+    const queued = queuedPrefetch;
+    queuedPrefetch = null;
+    if (!queued) return;
+    // Allow a foreground playback request to acquire the generation slot first.
     setTimeout(() => {
-        if (idx < outline.length && !outline[idx].chapterText) {
-            startBackgroundGenerationAfter(idx - 1);
-        }
+        const {idx, revision} = queued;
+        if (revision !== storyRevision) return;
+        const currentIdx = activePlayback ? activePlayback.chapterIdx : selectedIndex;
+        if (currentIdx !== idx - 1) return;
+        startBackgroundGenerationAfter(idx - 1);
     }, 0);
 }
 
-async function speakChapterWithOpenAI(idx, startChar = 0) {
+// Chapter text generation is shared and may remain useful after switching chapters.
+// Do not abort it with a playback session; stop waiting and reuse its result later.
+async function ensurePlaybackOutline(session) {
+    while (!outline.length) {
+        session.check();
+        if (isGenerating) {
+            const pending = chapterGenerationPromise || outlineGenerationPromise;
+            const requestedOutline = generationRevision === storyRevision && !!outlineGenerationPromise;
+            await session.wait(pending.catch(err => {
+                if (requestedOutline) throw err;
+            }));
+            session.check();
+            if (requestedOutline && !outline.length) return false;
+        } else {
+            await session.wait(generateOutline(true, true));
+            session.check();
+            if (!outline.length) return false;
+        }
+    }
+    return true;
+}
+
+async function ensurePlaybackChapter(session, idx) {
+    while (outline[idx] && !outline[idx].chapterText) {
+        session.check();
+        if (isGenerating) {
+            const requestedChapter = generationRevision === storyRevision && generatingChapterIndex === idx;
+            const pending = chapterGenerationPromise || outlineGenerationPromise;
+            await session.wait(pending.catch(err => {
+                if (requestedChapter) throw err;
+            }));
+            session.check();
+            if (requestedChapter && !outline[idx]?.chapterText) return false;
+        } else {
+            await session.wait(generateChapter(idx, true));
+            session.check();
+            if (!outline[idx]?.chapterText) return false;
+        }
+    }
+    return !!outline[idx]?.chapterText;
+}
+
+async function runPlayback(session, startChar) {
+    try {
+        if (!await ensurePlaybackOutline(session)) return;
+        session.check();
+        if (!Number.isInteger(session.chapterIdx) || !outline[session.chapterIdx]) {
+            if (session.chapterIdx !== null) {
+                session.chapterIdx = 0;
+                startChar = 0;
+            } else {
+                session.chapterIdx = selectedIndex !== null && outline[selectedIndex]
+                    ? selectedIndex : Math.max(0, outline.findIndex(item => item.chapterText));
+            }
+        }
+
+        // Iteration, rather than recursively chaining playback through onended,
+        // ensures each chapter is finished (including its download) before advancing.
+        while (outline[session.chapterIdx]) {
+            session.check();
+            const idx = session.chapterIdx;
+            selectOutlineIndex(idx, false);
+            saveReadingPosition(idx, startChar);
+            session.phase = 'buffering';
+            updatePlayButtonState();
+
+            await session.waitUntilResumed();
+            if (!await ensurePlaybackChapter(session, idx)) return;
+            session.check();
+
+            await session.waitUntilResumed();
+            selectOutlineIndex(idx, false);
+            startBackgroundGenerationAfter(idx);
+            await speakChapterWithOpenAI(session, idx, startChar);
+            session.check();
+            clearTTSHighlights();
+            logActivity(`✅ Finished speaking chapter ${idx + 1}: "${outline[idx].title}"`);
+
+            if (!outline[idx + 1]) {
+                logActivity('🎉 All chapters completed!');
+                break;
+            }
+            saveReadingPosition(idx + 1, 0);
+            if (autoplayCheckbox && !autoplayCheckbox.checked) {
+                logActivity('⏸️ Autoplay disabled');
+                break;
+            }
+            session.chapterIdx = idx + 1;
+            startChar = 0;
+        }
+    } catch (err) {
+        if (session.isCurrent()) {
+            logError('Playback failed', err);
+            showError('Failed to play story: ' + (err?.message || String(err)));
+        }
+    } finally {
+        // An older session must never clean up the new one.
+        if (session.isCurrent()) stopPlayback();
+    }
+}
+
+async function speakChapterWithOpenAI(session, idx, startChar = 0) {
+    session.check();
     const item = outline[idx];
-    if (!item || !item.chapterText) return;
-
-    cleanupOpenAIAudio();
-    selectOutlineIndex(idx);
-
-    let normalizedStart = startChar;
-    if (startChar > 0 && startChar < item.chapterText.length) {
-        logActivity(`🔊 Speaking chapter ${idx + 1} with OpenAI TTS from character ${startChar}: "${item.title}"`);
-    } else {
-        normalizedStart = 0;
-        logActivity(`🔊 Speaking chapter ${idx + 1} with OpenAI TTS: "${item.title}"`);
-    }
-
-    const paragraphs = splitTextIntoParagraphs(item.chapterText);
-    const paragraphStart = normalizeStartCharToParagraph(paragraphs, normalizedStart);
-    if (paragraphStart !== normalizedStart) {
-        logActivity(`ℹ️ Adjusted start to paragraph boundary at character ${paragraphStart}`);
-    }
-    normalizedStart = paragraphStart;
-
+    const text = item.chapterText;
+    const paragraphs = splitTextIntoParagraphs(text);
+    const normalizedStart = normalizeStartCharToParagraph(paragraphs,
+        startChar > 0 && startChar < text.length ? startChar : 0);
     saveReadingPosition(idx, normalizedStart);
 
-    const apiKey = getApiKey();
-    if (!apiKey) {
+    let key = getApiKey();
+    if (!key) {
         const entered = prompt('OpenAI API key not found. Please enter it:');
         if (entered) setApiKey(entered.trim());
+        key = getApiKey();
     }
-    const key = getApiKey();
-    if (!key) {
-        showError('OpenAI API key required for OpenAI TTS');
-        logError('OpenAI TTS failed: No API key');
-        return;
-    }
+    if (!key) throw new Error('OpenAI API key required for OpenAI TTS');
 
-    const voice = (openaiVoiceSelect && openaiVoiceSelect.value) || 'alloy';
+    const voice = openaiVoiceSelect?.value || 'alloy';
     const instructions = getCurrentVoiceInstructions();
-    const ttsModel = (openaiTTSModelSelect && openaiTTSModelSelect.value) || 'tts-1-hd'; // allow tts-1 selection equally
+    const model = openaiTTSModelSelect?.value || 'tts-1-hd';
+    const chunks = buildParagraphChunksFromParagraphs(paragraphs,
+        findParagraphIndexByChar(paragraphs, normalizedStart), text);
+    if (!chunks.length) throw new Error('No readable chapter text');
 
-    // Generate the following chapter while this one is being read (also covers autoplay chaining)
-    startBackgroundGenerationAfter(idx);
-
-    try {
-        const startParagraphIdx = findParagraphIndexByChar(paragraphs, normalizedStart);
-        const paragraphChunks = buildParagraphChunksFromParagraphs(paragraphs, startParagraphIdx, item.chapterText);
-
-        if (!paragraphChunks.length) {
-            logError('OpenAI TTS failed: No readable text', new Error('Empty chapter text'));
-            showError('No chapter text available for playback.');
-            updatePlayButtonState();
-            return;
-        }
-
-        if (paragraphChunks.length > 1) {
-            logActivity(`📄 Chapter ${idx + 1} split into ${paragraphChunks.length} paragraph chunks for OpenAI TTS`);
-        } else {
-            logActivity(`📄 Chapter ${idx + 1} will be spoken in a single paragraph chunk`);
-        }
-
-        const captureForDownload = normalizedStart === 0;
-        await playOpenAIChunks(idx, paragraphChunks, voice, instructions, ttsModel, key, captureForDownload);
-
-    } catch (err) {
-        console.error('OpenAI TTS error', err);
-        logError('OpenAI TTS failed', err);
-        showError('Failed to fetch/play OpenAI audio: ' + (err && err.message ? err.message : String(err)));
-        updatePlayButtonState();
-    }
+    logActivity(`🔊 Speaking chapter ${idx + 1} in ${chunks.length} audio chunk(s)`);
+    await playOpenAIChunks(session, idx, chunks, voice, instructions, model, key, normalizedStart === 0);
 }
 
-async function playOpenAIChunks(chapterIdx, chunks, voice, instructions, model, key, captureForDownload = false) {
-    if (!chunks.length) return;
+// A prefetched promise can reject long before it is awaited. Convert it to an
+// outcome immediately so there is no unhandled rejection while audio is playing.
+function prefetchAudio(session, chunk, voice, instructions, model, key) {
+    return fetchOpenAITTS(chunk.text, voice, instructions, model, key, session.signal)
+        .then(buffer => ({buffer}), error => ({error}));
+}
 
-    const item = outline[chapterIdx];
-    if (item && item.chapterText) {
-        const wrappedText = wrapTextForHighlighting(item.chapterText, chapterIdx);
-        showMessageInChapterContainer(`<h4>${escapeHtml(item.title)}</h4><div id="chapter-text">${wrappedText}</div>`);
-    }
-
+async function playOpenAIChunks(session, chapterIdx, chunks, voice, instructions, model, key, captureForDownload) {
     const collectedBuffers = captureForDownload ? [] : null;
-    let nextChunkPromise = null;
-    if (chunks.length > 0) {
-        const chunkLabel = chunks.length > 1 ? `chunk 1/${chunks.length}` : 'audio';
-        logActivity(`🔊 Fetching ${chunkLabel} for chapter ${chapterIdx + 1}`);
-        nextChunkPromise = fetchOpenAITTS(chunks[0].text, voice, instructions, model, key);
-    }
-
-    let chapterCompleted = false;
+    let pending = prefetchAudio(session, chunks[0], voice, instructions, model, key);
     for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
-        const isLastChunk = (i === chunks.length - 1);
-        const chunkLength = Math.max(1, chunk.end - chunk.start);
-
-        const buffer = await nextChunkPromise;
-        if (!buffer) {
-            throw new Error('No audio returned from OpenAI');
-        }
-        if (captureForDownload && collectedBuffers) {
-            collectedBuffers.push(buffer);
-        }
-
-        if (!isLastChunk) {
-            const nextChunkIdx = i + 1;
-            logActivity(`🔄 Pre-fetching chunk ${nextChunkIdx + 1}/${chunks.length} in background`);
-            nextChunkPromise = fetchOpenAITTS(chunks[nextChunkIdx].text, voice, instructions, model, key);
-        }
-
-        if (chunks.length > 1) {
-            logActivity(`🔊 Playing chunk ${i + 1}/${chunks.length} of chapter ${chapterIdx + 1}`);
-        }
-
-        const blob = new Blob([buffer], {type: 'audio/mpeg'});
-        cleanupOpenAIAudio();
-        openaiAudioUrl = URL.createObjectURL(blob);
-        openaiAudio = new Audio(openaiAudioUrl);
-        openaiAudio.crossOrigin = 'anonymous';
-
+        session.check();
+        session.phase = 'buffering';
+        updatePlayButtonState();
         saveReadingPosition(chapterIdx, chunk.start);
-        highlightParagraphForCharIndex(chunk.start);
+        logActivity(`🔊 Waiting for audio chunk ${i + 1}/${chunks.length} of chapter ${chapterIdx + 1}`);
+        const result = await session.wait(pending);
+        session.check();
+        if (result.error) throw result.error;
+        if (!result.buffer) throw new Error('No audio returned from OpenAI');
 
-        let lastSaveTime = 0;
-        openaiAudio.ontimeupdate = () => {
-            if (openaiAudio && openaiAudio.duration > 0) {
-                const progress = openaiAudio.currentTime / openaiAudio.duration;
-                const charsIntoChunk = Math.floor(chunkLength * progress);
-                const absoluteCharIndex = chunk.start + charsIntoChunk;
-                highlightParagraphForCharIndex(absoluteCharIndex);
-
-                const now = Date.now();
-                if (now - lastSaveTime > 10000) {
-                    saveReadingPosition(chapterIdx, absoluteCharIndex);
-                    lastSaveTime = now;
-                }
-            }
-        };
-
-        openaiAudio.onplay = () => updatePlayButtonState();
-        openaiAudio.onpause = () => updatePlayButtonState();
-        openaiAudio.onerror = (e) => {
-            logError(`OpenAI audio playback error on chapter ${chapterIdx + 1}, chunk ${i + 1}`, e);
-            console.error('OpenAI audio playback error', e);
-        };
-
-        // Wait for this chunk to finish
-        await new Promise((resolve, reject) => {
-            openaiAudio.onended = () => {
-                if (isLastChunk) {
-                    // Clear highlights when chapter finishes
-                    clearTTSHighlights();
-                    
-                    // This was the last chunk of the chapter
-                    logActivity(`✅ Finished speaking chapter ${chapterIdx + 1}: "${outline[chapterIdx].title}"`);
-                    chapterCompleted = true;
-                    playingIndex = chapterIdx + 1;
-                    updatePlayButtonState();
-
-                    if (playingIndex < outline.length) {
-                        if (autoplayCheckbox && !autoplayCheckbox.checked) {
-                            logActivity(`⏸️ Autoplay disabled, stopping at chapter ${playingIndex}`);
-                            resolve();
-                            return;
-                        }
-                        if (outline[playingIndex].chapterText) {
-                            setTimeout(() => {
-                                speakChapter(playingIndex).then(resolve).catch(reject);
-                            }, 200);
-                        } else {
-                            logActivity(`⏳ Waiting for chapter ${playingIndex + 1} to be generated...`);
-                            generateChapter(playingIndex, true).then(() => {
-                                logActivity(`▶️ Continuing autoplay with chapter ${playingIndex + 1}`);
-                                speakChapter(playingIndex).then(resolve).catch(reject);
-                            }).catch(err => {
-                                logError(`Failed to generate chapter ${playingIndex + 1} for autoplay`, err);
-                                reject(err);
-                            });
-                        }
-                    } else {
-                        logActivity(`🎉 All chapters completed!`);
-                        try { releaseWakeLock(); } catch (e) {}
-                        playingIndex = null;
-                        resolve();
-                    }
-                } else {
-                    // Move to next chunk
-                    resolve();
-                }
-            };
-
-            openaiAudio.onerror = (e) => {
-                reject(e);
-            };
-
-            // Start playback
-            updatePlayButtonState();
-            openaiAudio.play().catch(reject);
-        });
-
+        await session.waitUntilResumed();
+        session.check();
+        if (i + 1 < chunks.length) {
+            pending = prefetchAudio(session, chunks[i + 1], voice, instructions, model, key);
+        }
+        if (collectedBuffers) collectedBuffers.push(result.buffer);
+        await playAudioChunk(session, result.buffer, chunk);
+        session.check();
     }
+    if (collectedBuffers?.length) prepareChapterAudioDownload(chapterIdx, collectedBuffers);
+}
 
-    if (captureForDownload) {
-        if (chapterCompleted && collectedBuffers && collectedBuffers.length) {
-            prepareChapterAudioDownload(chapterIdx, collectedBuffers);
-        } else {
-            resetChapterAudioDownload();
+function playSessionAudio(session) {
+    const audio = session.audio;
+    if (!session.isCurrent() || session.paused || !audio || audio.ended) return;
+    const attempt = ++session.playAttempt;
+    // A previous play() call may reject after Pause/Resume or Stop. It no longer
+    // owns the current play attempt and must not fail the session.
+    const onError = err => {
+        if (session.isCurrent() && session.audio === audio &&
+            session.playAttempt === attempt && !session.paused) session.rejectAudio?.(err);
+    };
+    try {
+        Promise.resolve(audio.play()).catch(onError);
+    } catch (err) {
+        onError(err);
+    }
+}
+
+async function playAudioChunk(session, buffer, chunk) {
+    session.check();
+    const url = URL.createObjectURL(new Blob([buffer], {type: 'audio/mpeg'}));
+    let audio;
+    try {
+        audio = new Audio(url);
+        session.audio = audio;
+        session.chunk = chunk;
+        session.phase = 'playing';
+        updatePlayButtonState();
+        highlightParagraphForCharIndex(chunk.start);
+        await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (error) => {
+                if (settled) return;
+                settled = true;
+                session.signal.removeEventListener('abort', abort);
+                audio.ontimeupdate = audio.onended = audio.onerror = null;
+                if (error) reject(error);
+                else resolve();
+            };
+            const abort = () => {
+                finish(new DOMException('Playback cancelled', 'AbortError'));
+                audio.pause();
+            };
+            session.rejectAudio = finish;
+            session.signal.addEventListener('abort', abort, {once: true});
+            let lastSaveTime = 0;
+            audio.ontimeupdate = () => {
+                if (!session.isCurrent() || session.audio !== audio) return;
+                const char = currentPlaybackChar(session);
+                if (char === null) return;
+                if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(char);
+                if (Date.now() - lastSaveTime > 10000) {
+                    saveReadingPosition(session.chapterIdx, char);
+                    lastSaveTime = Date.now();
+                }
+            };
+            audio.onended = () => finish();
+            audio.onerror = () => finish(new Error(audio.error?.message || 'Audio playback failed'));
+            playSessionAudio(session);
+        });
+    } finally {
+        // The audio element and object URL are local to this invocation.
+        try {
+            if (audio) {
+                if (!audio.ended) saveCurrentPlaybackPosition(session);
+                audio.ontimeupdate = audio.onended = audio.onerror = null;
+                audio.pause();
+                audio.removeAttribute('src');
+                audio.load();
+            }
+        } finally {
+            URL.revokeObjectURL(url);
+            if (session.audio === audio) {
+                session.audio = null;
+                session.chunk = null;
+                session.rejectAudio = null;
+            }
         }
     }
 }
 
-async function fetchOpenAITTS(text, voice, instructions, model, apiKey) {
+async function fetchOpenAITTS(text, voice, instructions, model, apiKey, signal) {
     // Call OpenAI TTS endpoint - return ArrayBuffer of audio (MP3)
     const payload = {
         model: model || 'tts-1-hd', // if user selects tts-1 it will be passed through unchanged
@@ -2310,7 +2364,8 @@ async function fetchOpenAITTS(text, voice, instructions, model, apiKey) {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${apiKey}`
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal
     });
 
     if (!resp.ok) {
