@@ -366,3 +366,68 @@ footer {
     min-height: 100vh;
     min-height: 100dvh;
 }
+
+/* Both large action groups use identical tracks and button dimensions. Keep
+   up to four columns where space permits, wrapping instead of shrinking. */
+.section-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, max(7.5rem, calc((100% - 1.5rem) / 4))), 1fr));
+    gap: 0.5rem;
+}
+
+.section-actions .btn {
+    width: 100%;
+    min-width: 0;
+    min-height: 4.5rem;
+    padding: 0.75rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.playback-file-actions,
+.chat-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+}
+
+.chat-include-texts {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.chat-include-texts input {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+.chat-include-texts label {
+    min-width: 0;
+    margin: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* Collapsing keeps the title bar and all its controls; the content stays
+   mounted so in-progress generation, playback and chat retain their state. */
+.section-content[hidden] {
+    display: none !important;
+}
+
+.section-titlebar.section-collapsed {
+    margin-bottom: 0;
+}
+
+.section-titlebar .card-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}

@@ -714,9 +714,18 @@ window.addEventListener('DOMContentLoaded', () => {
 // actual layout, since the desktop columns may have different card heights and
 // stack into a single column on mobile. Title bars on the same level are skipped.
 function setupSectionNavigation() {
-    const sections = Array.from(document.querySelectorAll('.section-titlebar'), bar => {
+    const sections = Array.from(document.querySelectorAll('.section-titlebar'), (bar, index) => {
         const heading = bar.querySelector('.card-title');
         heading.tabIndex = -1;
+
+        // Group the existing content without recreating controls or losing their
+        // values/event listeners. Every card body starts with its title bar.
+        const content = document.createElement('div');
+        content.className = 'section-content';
+        content.id = 'section-content-' + (index + 1);
+        while (bar.nextSibling) content.appendChild(bar.nextSibling);
+        bar.after(content);
+
         const controls = document.createElement('div');
         controls.className = 'section-scroll-controls';
         const buttons = [-1, 1].map(direction => {
@@ -726,7 +735,17 @@ function setupSectionNavigation() {
             controls.appendChild(button);
             return {button, direction, target: null};
         });
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'section-collapse-button';
+        toggle.setAttribute('aria-controls', content.id);
+        controls.appendChild(toggle);
         bar.appendChild(controls);
+        setSectionCollapsed(bar, false);
+        toggle.addEventListener('click', () => {
+            setSectionCollapsed(bar, !content.hidden);
+            updateTargets();
+        });
         return {bar, heading, buttons};
     });
 
@@ -776,6 +795,33 @@ function setupSectionNavigation() {
     if ('ResizeObserver' in window) {
         const observer = new ResizeObserver(updateTargets);
         for (const {bar} of sections) observer.observe(bar.closest('.card'));
+    }
+}
+
+function setSectionCollapsed(bar, collapsed) {
+    const content = bar?.nextElementSibling;
+    const toggle = bar?.querySelector('.section-collapse-button');
+    if (!content?.classList.contains('section-content') || !toggle) return;
+
+    const wasCollapsed = content.hidden;
+    content.hidden = collapsed;
+    bar.classList.toggle('section-collapsed', collapsed);
+    toggle.textContent = collapsed ? '+' : '−';
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    const label = (collapsed ? 'Expand ' : 'Collapse ') + bar.querySelector('.card-title').textContent.trim();
+    toggle.title = label;
+    toggle.setAttribute('aria-label', label);
+
+    // Updates made while a container was hidden cannot scroll or measure it.
+    if (wasCollapsed && !collapsed) {
+        if (activityLog && content.contains(activityLog)) {
+            activityLog.scrollTop = activityLog.scrollHeight;
+        }
+        const chatLog = content.querySelector('#chat-log');
+        if (chatLog) {
+            content.querySelectorAll('#chat-input, #chat-log textarea').forEach(fitChatInputToText);
+            chatLog.scrollTop = chatLog.scrollHeight;
+        }
     }
 }
 
@@ -2447,6 +2493,7 @@ async function runPlayback(session, startChar) {
                 showMessageInChapterContainer('<div class="placeholder">No outline yet. Generate one to start.</div>');
             }
             const logTitle = activityLog?.closest('.card')?.querySelector('.section-titlebar');
+            setSectionCollapsed(logTitle, false);
             scrollToSection(logTitle || activityLog);
         }
     } finally {
