@@ -107,10 +107,10 @@
                             <div class="form-text">Choose a story idea example to quickly populate the prompt.</div>
                         </div>
 
-                        <div class="d-flex gap-2">
-                            <button id="generate-outline" class="btn btn-primary" style="flex: 1;" title="Generate a story outline from the story prompt">Generate Outline</button>
-                            <button id="reset-prompts" class="btn btn-outline-secondary" style="flex: 1;" title="Reset the system prompts to their defaults">Reset Prompts</button>
-                            <button id="new-story" class="btn btn-outline-primary" style="flex: 1;" title="Start a new story">New Story</button>
+                        <div class="section-actions">
+                            <button id="generate-outline" class="btn btn-primary" title="Generate a story outline from the story prompt">Generate Outline</button>
+                            <button id="reset-prompts" class="btn btn-outline-secondary" title="Reset the system prompts to their defaults">Reset Prompts</button>
+                            <button id="new-story" class="btn btn-outline-primary" title="Start a new story">New Story</button>
                         </div>
 
                     </div>
@@ -122,19 +122,17 @@
                             <h5 class="card-title">Playback</h5>
                         </div>
                         <div class="mb-3">
-                            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-                                <div class="d-flex flex-wrap gap-2">
-                                    <button id="play-btn" class="btn btn-success" title="Play the story">Play</button>
-                                    <button id="continue-btn" class="btn btn-info" title="Continue playing with the next chapter">Continue</button>
-                                    <button id="pause-btn" class="btn btn-secondary" title="Pause playback">Pause</button>
-                                    <button id="stop-btn" class="btn btn-danger" title="Stop playback">Stop</button>
-                                </div>
-                                <div class="d-flex flex-wrap gap-2">
-                                    <button id="copy-story-btn" class="btn btn-outline-secondary" title="Copy the whole story to the clipboard">Copy Whole Story</button>
-                                    <button id="export-story-btn" class="btn btn-outline-primary" title="Copy the story data as JSON to the clipboard">Export Story Data</button>
-                                    <button id="import-story-btn" class="btn btn-outline-primary" title="Import story data from a file">Import Story Data</button>
-                                    <button id="download-chapter-mp3" class="btn btn-outline-success d-none" type="button" title="Download the chapter as an MP3 file">Download MP3</button>
-                                </div>
+                            <div class="section-actions">
+                                <button id="play-btn" class="btn btn-success" title="Play the story">Play</button>
+                                <button id="continue-btn" class="btn btn-info" title="Continue playing with the next chapter">Continue</button>
+                                <button id="pause-btn" class="btn btn-secondary" title="Pause playback">Pause</button>
+                                <button id="stop-btn" class="btn btn-danger" title="Stop playback">Stop</button>
+                            </div>
+                            <div class="playback-file-actions">
+                                <button id="copy-story-btn" class="btn btn-outline-secondary" title="Copy the whole story to the clipboard">Copy Whole Story</button>
+                                <button id="export-story-btn" class="btn btn-outline-primary" title="Copy the story data as JSON to the clipboard">Export Story Data</button>
+                                <button id="import-story-btn" class="btn btn-outline-primary" title="Import story data from a file">Import Story Data</button>
+                                <button id="download-chapter-mp3" class="btn btn-outline-success d-none" type="button" title="Download the chapter as an MP3 file">Download MP3</button>
                             </div>
                         </div>
 
@@ -191,14 +189,14 @@
                             <textarea id="chat-input" class="form-control" rows="1" data-no-autoresize
                                       title="Type your request for the story"
                                       placeholder="your request for the story"></textarea>
-                            <div class="mt-2 d-flex align-items-center gap-2">
+                            <div class="chat-actions">
                                 <button id="chat-submit" class="btn btn-primary" type="submit" title="Send your request for the story">Submit</button>
                                 <button id="chat-abort" class="btn btn-outline-danger" type="button" disabled title="Abort the chat request in progress">Abort</button>
                                 <button id="chat-clear" class="btn btn-outline-secondary" type="button" title="Clear the chat log">Clear</button>
-                                <div class="d-flex align-items-center ms-2 flex-shrink-0 text-nowrap">
+                                <div class="chat-include-texts">
                                     <input class="form-check-input m-0" type="checkbox" id="chat-include-texts"
                                            title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">
-                                    <label class="form-check-label ms-2 mb-0 lh-1" for="chat-include-texts"
+                                    <label class="form-check-label" for="chat-include-texts"
                                            title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">Include chapter texts</label>
                                 </div>
                             </div>
