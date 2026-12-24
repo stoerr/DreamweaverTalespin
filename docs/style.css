@@ -313,3 +313,56 @@ footer {
 .d-none {
     display: none !important;
 }
+
+/* Navigate between section headings without touching the chapter URL. */
+.section-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.section-titlebar .card-title {
+    margin-bottom: 0;
+}
+
+.section-scroll-controls {
+    display: flex;
+    flex-shrink: 0;
+    gap: 0.25rem;
+}
+
+.section-scroll-controls button {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 1px solid #adb5bd;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: #495057;
+    font-size: 1.15rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.section-scroll-controls button:hover:not(:disabled) {
+    background: #e9ecef;
+}
+
+.section-scroll-controls button:focus-visible {
+    outline: 2px solid #667eea;
+    outline-offset: 2px;
+}
+
+.section-scroll-controls button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+/* Leave sufficient scroll range to align even the final title bar at the top. */
+#activity-log-row {
+    min-height: 100vh;
+    min-height: 100dvh;
+}
