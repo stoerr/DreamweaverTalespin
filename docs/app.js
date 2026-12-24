@@ -590,6 +590,7 @@ async function loadDefaultPromptsAndExamples() {
 // OpenAI calls that actually need a key ask for it at the point of use.
 window.addEventListener('DOMContentLoaded', () => {
     logActivity('Application started');
+    setupSectionNavigation();
     populateLanguageOptions();
     loadSettings();
     try {
@@ -692,6 +693,79 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 });
 
+
+// Scroll between the nearest title bars above/below the current one. Use the
+// actual layout, since the desktop columns may have different card heights and
+// stack into a single column on mobile. Title bars on the same level are skipped.
+function setupSectionNavigation() {
+    const sections = Array.from(document.querySelectorAll('.section-titlebar'), bar => {
+        const heading = bar.querySelector('.card-title');
+        heading.tabIndex = -1;
+        const controls = document.createElement('div');
+        controls.className = 'section-scroll-controls';
+        const buttons = [-1, 1].map(direction => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = direction < 0 ? '↑' : '↓';
+            controls.appendChild(button);
+            return {button, direction, target: null};
+        });
+        bar.appendChild(controls);
+        return {bar, heading, buttons};
+    });
+
+    function updateTargets() {
+        const positions = sections.map(section => {
+            const {top, left} = section.bar.getBoundingClientRect();
+            return {section, top, left};
+        });
+        for (const current of positions) {
+            for (const control of current.section.buttons) {
+                const neighbors = positions.filter(position =>
+                    control.direction * (position.top - current.top) > 1);
+                // Prefer the nearest vertical heading; break ties by horizontal
+                // distance, so aligned headings favor the current column.
+                neighbors.sort((a, b) =>
+                    Math.abs(a.top - current.top) - Math.abs(b.top - current.top) ||
+                    Math.abs(a.left - current.left) - Math.abs(b.left - current.left));
+                control.target = neighbors[0]?.section || null;
+                const label = control.target
+                    ? 'Scroll to ' + control.target.heading.textContent.trim()
+                    : control.direction < 0 ? 'No section above' : 'No section below';
+                control.button.disabled = !control.target;
+                control.button.title = label;
+                control.button.setAttribute('aria-label', label);
+            }
+        }
+    }
+
+    for (const section of sections) {
+        for (const control of section.buttons) {
+            control.button.addEventListener('click', () => {
+                updateTargets();
+                if (!control.target) return;
+                const {heading, bar} = control.target;
+                // Focus the destination for keyboard users without adding a hash
+                // (the fragment is reserved for chapter navigation).
+                heading.focus({preventScroll: true});
+                bar.scrollIntoView({
+                    block: 'start',
+                    inline: 'nearest',
+                    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+                });
+            });
+        }
+    }
+
+    updateTargets();
+    window.addEventListener('resize', updateTargets);
+    // Story generation, chapter switching and textarea resizing can all move
+    // headings without changing the viewport dimensions.
+    if ('ResizeObserver' in window) {
+        const observer = new ResizeObserver(updateTargets);
+        for (const {bar} of sections) observer.observe(bar.closest('.card'));
+    }
+}
 
 // Expand a textarea to 10 rows on focus and restore original rows on blur
 // (textareas with data-no-autoresize, like the chat input, are handled separately)
