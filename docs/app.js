@@ -17,6 +17,7 @@ const OUTLINE_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.outl
 // Store the complete story state (outline, chapters, metadata)
 const STORY_STATE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.storystate';
 const SAVED_STORIES_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.savedstories';
+const SAVED_STORY_SELECTION_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.savedstoryselection';
 // Store settings (autoplay, language, system prompts)
 const SETTINGS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.settings';
 // Store the current reading position (chapter index)
@@ -63,6 +64,7 @@ const storyStorageDialog = document.getElementById('story-storage-dialog');
 const storyStorageNameInput = document.getElementById('story-storage-name');
 const storyStorageList = document.getElementById('story-storage-list');
 const storyStorageSaveBtn = document.getElementById('story-storage-save');
+const storyStorageLoadBtn = document.getElementById('story-storage-load');
 
 // Activity logging helpers
 function logActivity(message) {
@@ -446,6 +448,7 @@ function prepareChapterAudioDownload(chapterIdx, buffers) {
 
 // Reset story (clear outline, chapters, and metadata)
 function resetStory() {
+    localStorage.removeItem(SAVED_STORY_SELECTION_STORAGE);
     invalidateStoryPlayback();
     outline = [];
     storyTitle = null;
@@ -2063,20 +2066,34 @@ function renderSavedStories() {
     const entries = Object.entries(readSavedStories())
         .filter(([, entry]) => entry && entry.storyState)
         .sort(([, a], [, b]) => String(b.savedAt || '').localeCompare(String(a.savedAt || '')));
+    const selectedName = localStorage.getItem(SAVED_STORY_SELECTION_STORAGE) || '';
 
-    if (!entries.length) {
-        const empty = document.createElement('div');
-        empty.className = 'story-storage-empty text-muted';
-        empty.textContent = 'No named stories saved yet.';
-        storyStorageList.appendChild(empty);
-        return;
-    }
+    const newRow = document.createElement('label');
+    newRow.className = 'story-storage-entry';
+    const newRadio = document.createElement('input');
+    newRadio.type = 'radio';
+    newRadio.name = 'story-storage-selection';
+    newRadio.value = '';
+    newRadio.checked = !selectedName;
+    const newDetails = document.createElement('span');
+    newDetails.className = 'story-storage-details';
+    const newTitle = document.createElement('strong');
+    newTitle.textContent = 'New story';
+    newDetails.appendChild(newTitle);
+    newRow.append(newRadio, newDetails);
+    storyStorageList.appendChild(newRow);
 
     for (const [name, entry] of entries) {
-        const row = document.createElement('div');
+        const row = document.createElement('label');
         row.className = 'story-storage-entry';
 
-        const details = document.createElement('div');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'story-storage-selection';
+        radio.value = name;
+        radio.checked = name === selectedName;
+
+        const details = document.createElement('span');
         details.className = 'story-storage-details';
         const title = document.createElement('strong');
         title.textContent = name;
@@ -2089,18 +2106,10 @@ function renderSavedStories() {
             details.appendChild(timestamp);
         }
 
-        const loadButton = document.createElement('button');
-        loadButton.type = 'button';
-        loadButton.className = 'btn btn-outline-primary btn-sm';
-        loadButton.textContent = 'Load';
-        loadButton.title = 'Load ' + name;
-        loadButton.addEventListener('click', () => loadSavedStory(name));
-
-        row.append(details, loadButton);
+        row.append(radio, details);
         storyStorageList.appendChild(row);
     }
 }
-
 function openStoryStorageDialog() {
     if (!storyStorageDialog) return;
     renderSavedStories();
@@ -2111,6 +2120,23 @@ function openStoryStorageDialog() {
     storyStorageDialog.showModal();
     storyStorageNameInput?.focus();
     storyStorageNameInput?.select();
+}
+
+function selectedSavedStoryName() {
+    return storyStorageList?.querySelector('input[name="story-storage-selection"]:checked')?.value || '';
+}
+
+function loadSelectedStory() {
+    const name = selectedSavedStoryName();
+    if (!name) {
+        if (confirm('Start a new story? This clears the current story view but keeps saved stories.')) {
+            localStorage.removeItem(SAVED_STORY_SELECTION_STORAGE);
+            resetStory();
+            storyStorageDialog?.close();
+        }
+        return;
+    }
+    loadSavedStory(name);
 }
 
 function saveNamedStory() {
@@ -2132,6 +2158,7 @@ function saveNamedStory() {
     };
     try {
         localStorage.setItem(SAVED_STORIES_STORAGE, JSON.stringify(stories));
+        localStorage.setItem(SAVED_STORY_SELECTION_STORAGE, name);
         logActivity('💾 Story "' + name + '" saved to local storage');
         renderSavedStories();
     } catch (error) {
@@ -2145,6 +2172,7 @@ function loadSavedStory(name) {
     if (!entry?.storyState) return;
     if (!confirm('Load the saved story "' + name + '"? This replaces the current story view.')) return;
     try {
+        localStorage.setItem(SAVED_STORY_SELECTION_STORAGE, name);
         applyImportedStoryData(entry);
         storyStorageDialog?.close();
         logActivity('📂 Saved story "' + name + '" loaded');
@@ -2156,6 +2184,9 @@ function loadSavedStory(name) {
 
 if (storyStorageSaveBtn) {
     storyStorageSaveBtn.addEventListener('click', saveNamedStory);
+}
+if (storyStorageLoadBtn) {
+    storyStorageLoadBtn.addEventListener('click', loadSelectedStory);
 }
 
 function askImportJson() {
