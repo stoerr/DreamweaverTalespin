@@ -31,6 +31,7 @@ const generateOutlineBtn = document.getElementById('generate-outline');
 const resetPromptsBtn = document.getElementById('reset-prompts');
 const newStoryBtn = document.getElementById('new-story');
 const outlineList = document.getElementById('outline-list');
+const storySchemeContainer = document.getElementById('story-scheme-container');
 const generateChapterBtn = document.getElementById('generate-chapter');
 const generateNextBgBtn = document.getElementById('generate-next-bg');
 const generateWholeStoryBtn = document.getElementById('generate-whole-story');
@@ -1562,17 +1563,12 @@ window.addEventListener('popstate', handleChapterLocationChange);
 window.addEventListener('hashchange', handleChapterLocationChange);
 
 function renderOutline() {
+    if (storySchemeContainer) storySchemeContainer.innerHTML = '';
     outlineList.innerHTML = '';
-    if (!outline.length) {
-        const div = document.createElement('div');
-        div.className = 'list-group-item placeholder';
-        div.textContent = 'No outline yet. Generate one to start.';
-        outlineList.appendChild(div);
-        return;
-    }
 
-    // Display book metadata at the top if available
-    if (storyTitle || storySubtitle || storyDescription || (storyCharacters && storyCharacters.length)) {
+    const hasStoryScheme = storyTitle || storySubtitle || storyDescription ||
+        (storyCharacters && storyCharacters.length);
+    if (storySchemeContainer && hasStoryScheme) {
         const metadataDiv = document.createElement('div');
         metadataDiv.className = 'list-group-item';
         metadataDiv.style.backgroundColor = '#f8f9fa';
@@ -1592,11 +1588,22 @@ function renderOutline() {
             storyCharacters.forEach(char => {
                 metadataHtml += `<li><strong>${escapeHtml(char.name)}</strong>: ${escapeHtml(char.description)}</li>`;
             });
-            metadataHtml += `</ul></div>`;
+            metadataHtml += '</ul></div>';
         }
 
         metadataDiv.innerHTML = metadataHtml;
-        outlineList.appendChild(metadataDiv);
+        storySchemeContainer.appendChild(metadataDiv);
+    } else if (storySchemeContainer) {
+        storySchemeContainer.innerHTML =
+            '<div class="list-group-item placeholder">Generate an outline to see the story scheme.</div>';
+    }
+
+    if (!outline.length) {
+        const div = document.createElement('div');
+        div.className = 'list-group-item placeholder';
+        div.textContent = 'No outline yet. Generate one to start.';
+        outlineList.appendChild(div);
+        return;
     }
 
     outline.forEach((item, idx) => {
@@ -1611,7 +1618,6 @@ function renderOutline() {
         outlineList.appendChild(el);
     });
 }
-
 function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
     if (!outline[idx]) return;
     const selectionChanged = selectedIndex !== idx;
@@ -1619,10 +1625,9 @@ function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
     updateChapterAnchor(idx, historyMode);
     if (selectionChanged) saveStoryState();
     // highlight selection - account for metadata div at index 0 if present
-    const metadataOffset = (storyTitle || storySubtitle || storyDescription || (storyCharacters && storyCharacters.length)) ? 1 : 0;
     Array.from(outlineList.children).forEach((c, i) => {
-        // Chapter at index 'idx' in outline array is at DOM index 'idx + metadataOffset'
-        c.classList.toggle('active', i === idx + metadataOffset);
+        // Chapter at index 'idx' in outline array is at the same DOM index
+        c.classList.toggle('active', i === idx);
     });
 
     const item = outline[idx];
