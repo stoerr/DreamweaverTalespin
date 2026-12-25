@@ -383,6 +383,8 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
             // Omitted entirely when there is no system message
             ...(systemMessage ? {instructions: systemMessage} : {}),
             input: input,
+            // Responses may contain multiple function_call items in one turn.
+            parallel_tool_calls: true,
             // The fake get_story_outline tool is declared so the faked call in input is valid,
             // but allowed_tools below restricts the model to change_element
             tools: [
@@ -429,20 +431,19 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
         input.push(...calls.map(c => ({
             type: 'function_call', call_id: c.call_id, name: c.name, arguments: c.arguments || '{}'
         })));
-        const outputs = await Promise.all(calls.map(async c => {
+        // Execute local mutations in order; the API may still return several calls in one response.
+        for (const c of calls) {
+            let output;
             try {
-                const output = opts.onToolCall
+                output = opts.onToolCall
                     ? await opts.onToolCall(c.name, c.arguments || '{}')
                     : JSON.stringify({error: `tool ${c.name} is not available here`});
-                return {call: c, output: String(output)};
             } catch (e) {
                 if (e?.name === 'AbortError') throw e;
-                return {call: c, output: JSON.stringify({error: e?.message || String(e)})};
+                output = JSON.stringify({error: e?.message || String(e)});
             }
-        }));
-        input.push(...outputs.map(({call, output}) => ({
-            type: 'function_call_output', call_id: call.call_id, output
-        })));
+            input.push({type: 'function_call_output', call_id: c.call_id, output: String(output)});
+        }
     }
     throw new Error(`The model made more than ${CHAT_MAX_TOOL_ROUNDS} rounds of tool calls`);
 }
