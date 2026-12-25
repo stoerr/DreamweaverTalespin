@@ -750,6 +750,41 @@ function setupSectionNavigation() {
         return {bar, heading, buttons};
     });
 
+    const configuration = sections.find(section =>
+        section.heading.textContent.trim() === 'Configuration');
+    if (configuration) {
+        const modeControls = document.createElement('div');
+        modeControls.className = 'section-mode-controls';
+
+        const creationModeButton = document.createElement('button');
+        creationModeButton.type = 'button';
+        creationModeButton.textContent = 'C';
+        creationModeButton.title = 'Creation mode';
+        creationModeButton.setAttribute('aria-label', 'Creation mode');
+        creationModeButton.addEventListener('click', () => applySectionMode('creation'));
+
+        const playbackModeButton = document.createElement('button');
+        playbackModeButton.type = 'button';
+        playbackModeButton.textContent = 'P';
+        playbackModeButton.title = 'Playback mode';
+        playbackModeButton.setAttribute('aria-label', 'Playback mode');
+        playbackModeButton.addEventListener('click', () => applySectionMode('playback'));
+
+        modeControls.append(creationModeButton, playbackModeButton);
+        configuration.bar.querySelector('.section-scroll-controls').prepend(modeControls);
+    }
+
+    function applySectionMode(mode) {
+        for (const section of sections) {
+            const title = section.heading.textContent.trim();
+            const keepOpen = mode === 'creation'
+                ? title !== 'Activity Log'
+                : title === 'Outline' || title === 'Chapter';
+            setSectionCollapsed(section.bar, !keepOpen);
+        }
+        updateTargets();
+    }
+
     function updateTargets() {
         const positions = sections.map(section => {
             const {top, left} = section.bar.getBoundingClientRect();
