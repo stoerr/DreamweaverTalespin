@@ -429,18 +429,20 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
         input.push(...calls.map(c => ({
             type: 'function_call', call_id: c.call_id, name: c.name, arguments: c.arguments || '{}'
         })));
-        for (const c of calls) {
-            let output;
+        const outputs = await Promise.all(calls.map(async c => {
             try {
-                output = opts.onToolCall
+                const output = opts.onToolCall
                     ? await opts.onToolCall(c.name, c.arguments || '{}')
                     : JSON.stringify({error: `tool ${c.name} is not available here`});
+                return {call: c, output: String(output)};
             } catch (e) {
                 if (e?.name === 'AbortError') throw e;
-                output = JSON.stringify({error: e?.message || String(e)});
+                return {call: c, output: JSON.stringify({error: e?.message || String(e)})};
             }
-            input.push({type: 'function_call_output', call_id: c.call_id, output: String(output)});
-        }
+        }));
+        input.push(...outputs.map(({call, output}) => ({
+            type: 'function_call_output', call_id: call.call_id, output
+        })));
     }
     throw new Error(`The model made more than ${CHAT_MAX_TOOL_ROUNDS} rounds of tool calls`);
 }

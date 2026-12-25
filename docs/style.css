@@ -494,3 +494,37 @@ footer {
     padding: 0.75rem;
     text-align: center;
 }
+
+.story-storage-dialog {
+    width: min(96vw, 700px);
+    max-width: calc(100vw - 1rem);
+    margin: auto;
+}
+
+.story-storage-actions {
+    display: flex;
+    align-items: stretch;
+    gap: 0.35rem;
+    width: 100%;
+}
+
+.story-storage-actions button {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    padding-left: 0.35rem;
+    padding-right: 0.35rem;
+}
+
+@media (max-width: 480px) {
+    .story-storage-actions {
+        gap: 0.2rem;
+    }
+
+    .story-storage-actions button {
+        font-size: 0.72rem;
+        padding-left: 0.2rem;
+        padding-right: 0.2rem;
+    }
+}
+
