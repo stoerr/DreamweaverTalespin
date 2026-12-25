@@ -16,6 +16,7 @@ const MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.model'; // c
 const OUTLINE_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.outlinemodel';
 // Store the complete story state (outline, chapters, metadata)
 const STORY_STATE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.storystate';
+const SAVED_STORIES_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.savedstories';
 // Store settings (autoplay, language, system prompts)
 const SETTINGS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.settings';
 // Store the current reading position (chapter index)
@@ -58,6 +59,10 @@ const openaiInstructionsTextarea = document.getElementById('openai-instructions-
 const openaiInstructionsGroup = document.getElementById('openai-instructions-group');
 const openaiTTSModelSelect = document.getElementById('openai-tts-model-select');
 const activityLog = document.getElementById('activity-log');
+const storyStorageDialog = document.getElementById('story-storage-dialog');
+const storyStorageNameInput = document.getElementById('story-storage-name');
+const storyStorageList = document.getElementById('story-storage-list');
+const storyStorageSaveBtn = document.getElementById('story-storage-save');
 
 // Activity logging helpers
 function logActivity(message) {
@@ -756,6 +761,13 @@ function setupSectionNavigation() {
         const modeControls = document.createElement('div');
         modeControls.className = 'section-mode-controls';
 
+        const storyStorageButton = document.createElement('button');
+        storyStorageButton.type = 'button';
+        storyStorageButton.textContent = '💾';
+        storyStorageButton.title = 'Saved stories';
+        storyStorageButton.setAttribute('aria-label', 'Saved stories');
+        storyStorageButton.addEventListener('click', openStoryStorageDialog);
+
         const creationModeButton = document.createElement('button');
         creationModeButton.type = 'button';
         creationModeButton.textContent = 'C';
@@ -770,7 +782,7 @@ function setupSectionNavigation() {
         playbackModeButton.setAttribute('aria-label', 'Playback mode');
         playbackModeButton.addEventListener('click', () => applySectionMode('playback'));
 
-        modeControls.append(creationModeButton, playbackModeButton);
+        modeControls.append(storyStorageButton, creationModeButton, playbackModeButton);
         configuration.bar.querySelector('.section-scroll-controls').prepend(modeControls);
     }
 
@@ -2035,6 +2047,117 @@ if (exportStoryBtn) {
 }
 
 // Shows the import dialog (a textarea, unlike prompt() which cuts long text) and resolves with the pasted text, or null if cancelled
+function readSavedStories() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(SAVED_STORIES_STORAGE) || '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (error) {
+        logError('Could not read saved stories', error);
+        return {};
+    }
+}
+
+function renderSavedStories() {
+    if (!storyStorageList) return;
+    storyStorageList.replaceChildren();
+    const entries = Object.entries(readSavedStories())
+        .filter(([, entry]) => entry && entry.storyState)
+        .sort(([, a], [, b]) => String(b.savedAt || '').localeCompare(String(a.savedAt || '')));
+
+    if (!entries.length) {
+        const empty = document.createElement('div');
+        empty.className = 'story-storage-empty text-muted';
+        empty.textContent = 'No named stories saved yet.';
+        storyStorageList.appendChild(empty);
+        return;
+    }
+
+    for (const [name, entry] of entries) {
+        const row = document.createElement('div');
+        row.className = 'story-storage-entry';
+
+        const details = document.createElement('div');
+        details.className = 'story-storage-details';
+        const title = document.createElement('strong');
+        title.textContent = name;
+        details.appendChild(title);
+        if (entry.savedAt) {
+            const timestamp = document.createElement('small');
+            timestamp.className = 'text-muted';
+            const date = new Date(entry.savedAt);
+            timestamp.textContent = Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+            details.appendChild(timestamp);
+        }
+
+        const loadButton = document.createElement('button');
+        loadButton.type = 'button';
+        loadButton.className = 'btn btn-outline-primary btn-sm';
+        loadButton.textContent = 'Load';
+        loadButton.title = 'Load ' + name;
+        loadButton.addEventListener('click', () => loadSavedStory(name));
+
+        row.append(details, loadButton);
+        storyStorageList.appendChild(row);
+    }
+}
+
+function openStoryStorageDialog() {
+    if (!storyStorageDialog) return;
+    renderSavedStories();
+    if (storyStorageNameInput) {
+        storyStorageNameInput.value = storyTitle || '';
+        storyStorageNameInput.placeholder = 'Story name';
+    }
+    storyStorageDialog.showModal();
+    storyStorageNameInput?.focus();
+    storyStorageNameInput?.select();
+}
+
+function saveNamedStory() {
+    if (!storyStorageNameInput) return;
+    const name = storyStorageNameInput.value.trim();
+    if (!name) {
+        alert('Please enter a name for this story.');
+        storyStorageNameInput.focus();
+        return;
+    }
+
+    const stories = readSavedStories();
+    if (stories[name] && !confirm('Overwrite the saved story "' + name + '"?')) return;
+
+    stories[name] = {
+        ...buildStoryExportPayload(),
+        savedName: name,
+        savedAt: new Date().toISOString()
+    };
+    try {
+        localStorage.setItem(SAVED_STORIES_STORAGE, JSON.stringify(stories));
+        logActivity('💾 Story "' + name + '" saved to local storage');
+        renderSavedStories();
+    } catch (error) {
+        logError('Could not save story "' + name + '"', error);
+        alert('The story could not be saved. Local storage may be full or unavailable.');
+    }
+}
+
+function loadSavedStory(name) {
+    const entry = readSavedStories()[name];
+    if (!entry?.storyState) return;
+    if (!confirm('Load the saved story "' + name + '"? This replaces the current story view.')) return;
+    try {
+        applyImportedStoryData(entry);
+        storyStorageDialog?.close();
+        logActivity('📂 Saved story "' + name + '" loaded');
+    } catch (error) {
+        logError('Could not load saved story "' + name + '"', error);
+        alert('The saved story could not be loaded. Check the Activity Log for details.');
+    }
+}
+
+if (storyStorageSaveBtn) {
+    storyStorageSaveBtn.addEventListener('click', saveNamedStory);
+}
+
 function askImportJson() {
     const dialog = document.getElementById('import-dialog');
     const area = document.getElementById('import-dialog-text');
