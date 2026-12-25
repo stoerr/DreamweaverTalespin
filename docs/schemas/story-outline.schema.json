@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dreamweaver Talespin story outline",
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "The title of the book."
+    },
+    "subtitle": {
+      "type": "string",
+      "description": "The subtitle of the book."
+    },
+    "description": {
+      "type": "string",
+      "description": "A short description of the book, in two or three sentences."
+    },
+    "characters": {
+      "type": "array",
+      "description": "The main characters in the story.",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The character's name."
+          },
+          "description": {
+            "type": "string",
+            "description": "One paragraph describing the character's main traits."
+          }
+        },
+        "required": [
+          "name",
+          "description"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "chapters": {
+      "type": "array",
+      "description": "The chapters of the story, in order.",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "chaptertitle": {
+            "type": "string",
+            "description": "The title of the chapter."
+          },
+          "chaptershortdescription": {
+            "type": "string",
+            "description": "A one-sentence short description of the chapter, starting with where."
+          },
+          "chapterdetails": {
+            "type": "string",
+            "description": "One paragraph describing what happens in the chapter and who is involved."
+          }
+        },
+        "required": [
+          "chaptertitle",
+          "chaptershortdescription",
+          "chapterdetails"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "title",
+    "subtitle",
+    "description",
+    "characters",
+    "chapters"
+  ],
+  "additionalProperties": false
+}
