@@ -478,7 +478,12 @@ function updatePlayButtonState() {
     const session = activePlayback;
     const canReadLocally = isBrowserVoiceMode() && (selectedIndex === null
         ? outline.some(item => item.chapterText) : !!outline[selectedIndex]?.chapterText);
-    playBtn.disabled = !!session || (isGenerating && !canReadLocally);
+    // Chapter generation (including prefetch) is independent of playback.
+    // The playback session can play existing text or await the generation slot.
+    // Only generation of a replacement outline needs the existing UI guard.
+    const generatingOutline = isGenerating && generatingChapterIndex === null
+        && generationRevision === storyRevision;
+    playBtn.disabled = !!session || (generatingOutline && !canReadLocally);
     playBtn.textContent = session && !session.paused
         ? (session.phase === 'buffering' ? 'Buffering…' : 'Playing…') : 'Play';
     pauseBtn.disabled = !session;
