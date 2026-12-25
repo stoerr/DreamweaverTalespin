@@ -3,6 +3,21 @@
 
 const defaultmodel = "gpt-5.1";
 
+const OUTLINE_SCHEMA_URL = './schemas/story-outline.schema.json';
+let outlineSchemaPromise = null;
+
+async function loadOutlineSchema() {
+    if (!outlineSchemaPromise) {
+        outlineSchemaPromise = fetch(OUTLINE_SCHEMA_URL)
+            .then(response => {
+                if (!response.ok) throw new Error(`Could not load outline schema: ${response.status}`);
+                return response.json();
+            });
+    }
+    return outlineSchemaPromise;
+}
+
+
 /**
  * Call OpenAI Chat Completions API
  * @param {string} apiKey - OpenAI API key
@@ -138,74 +153,14 @@ async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode =
     messages.push({role: 'system', content: systemPrompt + '\n\n' + langInstr});
     messages.push({role: 'user', content: storyPrompt});
 
-    // Define JSON Schema for structured output
+    const outlineSchema = await loadOutlineSchema();
+
     const responseFormat = {
         type: "json_schema",
         json_schema: {
             name: "story_outline",
             strict: true,
-            schema: {
-                type: "object",
-                properties: {
-                    title: {
-                        type: "string",
-                        description: "The title of the book"
-                    },
-                    subtitle: {
-                        type: "string",
-                        description: "The subtitle of the book"
-                    },
-                    description: {
-                        type: "string",
-                        description: "A short description of the book (2-3 sentences)"
-                    },
-                    characters: {
-                        type: "array",
-                        description: "List of main characters in the story",
-                        minItems: 1,
-                        items: {
-                            type: "object",
-                            properties: {
-                                name: {
-                                    type: "string",
-                                    description: "Character name"
-                                },
-                                description: {
-                                    type: "string",
-                                    description: "A description of main character traits. One paragraph."
-                                }
-                            },
-                            required: ["name", "description"],
-                            additionalProperties: false
-                        }
-                    },
-                    chapters: {
-                        type: "array",
-                        minItems: 1,
-                        items: {
-                            type: "object",
-                            properties: {
-                                chaptertitle: {
-                                    type: "string",
-                                    description: "Title of the chapter"
-                                },
-                                chaptershortdescription: {
-                                    type: "string",
-                                    description: "One sentence short description of the chapter starting with where"
-                                },
-                                chapterdetails: {
-                                    type: "string",
-                                    description: "One paragraph detailed description of the chapter, including what happens and who is involved"
-                                }
-                            },
-                            required: ["chaptertitle", "chaptershortdescription", "chapterdetails"],
-                            additionalProperties: false
-                        }
-                    }
-                },
-                required: ["title", "subtitle", "description", "characters", "chapters"],
-                additionalProperties: false
-            }
+            schema: outlineSchema
         }
     };
 
