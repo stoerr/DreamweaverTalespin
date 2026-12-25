@@ -65,6 +65,7 @@ const storyStorageNameInput = document.getElementById('story-storage-name');
 const storyStorageList = document.getElementById('story-storage-list');
 const storyStorageSaveBtn = document.getElementById('story-storage-save');
 const storyStorageLoadBtn = document.getElementById('story-storage-load');
+const storyStorageDeleteBtn = document.getElementById('story-storage-delete');
 
 // Activity logging helpers
 function logActivity(message) {
@@ -2126,6 +2127,29 @@ function selectedSavedStoryName() {
     return storyStorageList?.querySelector('input[name="story-storage-selection"]:checked')?.value || '';
 }
 
+function deleteSelectedStory() {
+    const name = selectedSavedStoryName();
+    if (!name) {
+        alert('Select a saved story to delete.');
+        return;
+    }
+    if (!confirm('Delete the saved story "' + name + '"?')) return;
+
+    const stories = readSavedStories();
+    if (!stories[name]) return;
+    delete stories[name];
+    try {
+        localStorage.setItem(SAVED_STORIES_STORAGE, JSON.stringify(stories));
+        localStorage.removeItem(SAVED_STORY_SELECTION_STORAGE);
+        logActivity('🗑️ Saved story "' + name + '" deleted');
+        renderSavedStories();
+        if (storyStorageNameInput) storyStorageNameInput.value = storyTitle || '';
+    } catch (error) {
+        logError('Could not delete saved story "' + name + '"', error);
+        alert('The saved story could not be deleted. Check the Activity Log for details.');
+    }
+}
+
 function loadSelectedStory() {
     const name = selectedSavedStoryName();
     if (!name) {
@@ -2187,6 +2211,9 @@ if (storyStorageSaveBtn) {
 }
 if (storyStorageLoadBtn) {
     storyStorageLoadBtn.addEventListener('click', loadSelectedStory);
+}
+if (storyStorageDeleteBtn) {
+    storyStorageDeleteBtn.addEventListener('click', deleteSelectedStory);
 }
 
 function askImportJson() {
