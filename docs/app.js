@@ -10,6 +10,9 @@ const STORY_PROMPT_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.story
 const OPENAI_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaivoice';
 const BROWSER_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.browservoice';
 const BROWSER_TTS_MODEL = 'browser-voice';
+const DEFAULT_REALTIME_MODEL = 'gpt-realtime-2.1-mini';
+const REALTIME_MODELS = [DEFAULT_REALTIME_MODEL, 'gpt-realtime-2.1'];
+const DEFAULT_REALTIME_VOICE = 'marin';
 const OPENAI_INSTRUCTIONS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaiinstructions';
 const OPENAI_TTS_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaimodel';
 const MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.model'; // chapter model (legacy key kept)
@@ -45,7 +48,7 @@ const stopBtn = document.getElementById('stop-btn');
 const copyStoryBtn = document.getElementById('copy-story-btn');
 const exportStoryBtn = document.getElementById('export-story-btn');
 const importStoryBtn = document.getElementById('import-story-btn');
-const downloadChapterBtn = document.getElementById('download-chapter-mp3');
+const downloadChapterBtn = document.getElementById('download-chapter-audio');
 const languageSelect = document.getElementById('language-select');
 const autoplayCheckbox = document.getElementById('autoplay');
 const storyExamplesSelect = document.getElementById('story-examples');
@@ -53,7 +56,7 @@ const openaiVoiceSelect = document.getElementById('openai-voice-select');
 const voiceLabel = document.getElementById('tts-voice-label');
 const ttsHelp = document.getElementById('tts-help');
 const openAIVoiceOptions = Array.from(openaiVoiceSelect.options, opt => ({value: opt.value, label: opt.textContent}));
-let openAIVoicePreference = 'alloy';
+let openAIVoicePreference = DEFAULT_REALTIME_VOICE;
 let browserVoicePreference = '';
 const openaiInstructionsSelect = document.getElementById('openai-instructions-select');
 const openaiInstructionsTextarea = document.getElementById('openai-instructions-textarea');
@@ -140,13 +143,14 @@ class PlaybackSession {
         this.signal = this.controller.signal;
         this.paused = false;
         this.phase = 'buffering';
-        this.audio = null;
-        this.chunk = null;
+        this.realtimeContext = null;
+        this.realtimePlayer = null;
+        this.realtimeChunk = null;
+        this.realtimeAudioError = null;
         this.utterance = null;
         this.speechPosition = null;
         this.browserVoiceMode = isBrowserVoiceMode();
-        this.playAttempt = 0;
-        this.rejectAudio = null;
+        this.ttsModel = openaiTTSModelSelect.value;
         this.resume = null;
         this.resumePromise = null;
     }
@@ -363,14 +367,11 @@ function clearReadingPosition() {
 }
 
 function shouldUseCustomInstructionsTextarea() {
-    return !!(openaiTTSModelSelect && openaiTTSModelSelect.value === 'gpt-4o-mini-tts');
+    return !isBrowserVoiceMode();
 }
 
 function getCurrentVoiceInstructions() {
-    if (shouldUseCustomInstructionsTextarea()) {
-        return (openaiInstructionsTextarea && openaiInstructionsTextarea.value) || '';
-    }
-    return (openaiInstructionsSelect && openaiInstructionsSelect.value) || '';
+    return openaiInstructionsTextarea?.value || '';
 }
 
 function persistVoiceInstructions() {
@@ -381,18 +382,9 @@ function persistVoiceInstructions() {
 }
 
 function updateVoiceInstructionsUI() {
-    if (!openaiInstructionsGroup) return;
-    const model = openaiTTSModelSelect ? openaiTTSModelSelect.value : 'tts-1-hd';
-    // Hide instructions for baseline TTS models (tts-1-hd and tts-1)
-    if (model === 'tts-1-hd' || model === 'tts-1' || model === BROWSER_TTS_MODEL) {
-        openaiInstructionsGroup.classList.add('d-none');
-    } else {
-        openaiInstructionsGroup.classList.remove('d-none');
-    }
-    if (openaiInstructionsTextarea) {
-        const showTextarea = model === 'gpt-4o-mini-tts';
-        openaiInstructionsTextarea.classList.toggle('d-none', !showTextarea);
-    }
+    const browserMode = isBrowserVoiceMode();
+    openaiInstructionsGroup?.classList.toggle('d-none', browserMode);
+    openaiInstructionsTextarea?.classList.toggle('d-none', browserMode);
 }
 
 function setWholeStoryGenerationState(running) {
@@ -413,7 +405,7 @@ function buildChapterFilename(chapterIdx) {
     const chapter = outline[chapterIdx];
     const bookSlug = slugifyForFilename(storyTitle || 'story', 'story');
     const chapterSlug = slugifyForFilename(chapter?.title || `chapter-${chapterIdx + 1}`, `chapter-${chapterIdx + 1}`);
-    return `${bookSlug}-${chapterSlug}.mp3`;
+    return `${bookSlug}-${chapterSlug}.wav`;
 }
 
 function resetChapterAudioDownload() {
@@ -439,7 +431,7 @@ function prepareChapterAudioDownload(chapterIdx, buffers) {
         } catch (e) {
         }
     }
-    const blob = new Blob(buffers, {type: 'audio/mpeg'});
+    const blob = window.RealtimeSpeech.wavBlob(buffers);
     downloadableChapterUrl = URL.createObjectURL(blob);
     downloadableChapterFilename = buildChapterFilename(chapterIdx);
     downloadChapterBtn.classList.remove('d-none');
@@ -541,29 +533,26 @@ function updatePlaybackVoiceUI() {
             select.value = enabled.some(option => option.value === browserVoicePreference)
                 ? browserVoicePreference : enabled[0].value;
         }
-        ttsHelp.textContent = 'Local browser voices work offline for generated chapters. Network voices require internet. MP3 download is available only with OpenAI TTS.';
+        ttsHelp.textContent = 'Local browser voices work offline for generated chapters. Network voices require internet. WAV download is available only with OpenAI Realtime.';
     } else {
         for (const {value, label} of openAIVoiceOptions) select.add(new Option(label, value));
         select.value = openAIVoiceOptions.some(option => option.value === openAIVoicePreference)
-            ? openAIVoicePreference : 'alloy';
-        ttsHelp.textContent = 'High quality OpenAI speech (default tts-1-hd). Text limited to ~4096 chars per request.';
+            ? openAIVoicePreference : DEFAULT_REALTIME_VOICE;
+        ttsHelp.textContent = 'OpenAI Realtime streams speech over a WebSocket. A complete chapter can be downloaded as WAV.';
     }
     updateVoiceInstructionsUI();
     downloadChapterBtn.classList.toggle('d-none', browserMode || !downloadableChapterUrl);
     downloadChapterBtn.disabled = browserMode || !downloadableChapterUrl;
 }
 
-// Preserve the built-in Browser Voice entry and the user's current selection
-// when asynchronous discovery replaces the OpenAI model lists.
+// Preserve the user's current selection when discovering text-generation models.
 async function populateModelSelect(select, loadIds, apiKey, preferredDefault, label) {
     if (!select || !apiKey || typeof loadIds !== 'function') return;
     try {
         const ids = await loadIds(apiKey);
         if (!ids.length) return;
         const current = select.value;
-        const browserEntry = select === openaiTTSModelSelect;
-        const options = ids.filter(id => id !== BROWSER_TTS_MODEL).map(id => new Option(id, id));
-        if (browserEntry) options.push(new Option('Browser Voice', BROWSER_TTS_MODEL));
+        const options = ids.map(id => new Option(id, id));
         if (current && !options.some(option => option.value === current)) {
             options.unshift(new Option(current + ' (not in list)', current));
         }
@@ -581,7 +570,11 @@ function refreshModelLists(apiKey = getApiKey()) {
     // Do not await discovery in startup or block offline playback.
     populateModelSelect(outlineModelSelect, window.StoryGenerator?.fetchChatModels, apiKey, 'gpt-6.3-astra', 'chat models');
     populateModelSelect(chapterModelSelect, window.StoryGenerator?.fetchChatModels, apiKey, 'gpt-6.2-sol', 'chat models');
-    populateModelSelect(openaiTTSModelSelect, window.StoryGenerator?.fetchTTSModels, apiKey, 'tts-1-hd', 'TTS models');
+
+}
+
+function normalizePlaybackModel(model) {
+    return model === BROWSER_TTS_MODEL || REALTIME_MODELS.includes(model) ? model : DEFAULT_REALTIME_MODEL;
 }
 
 function restoreModelSelection(select, storageKey) {
@@ -627,8 +620,14 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
         restoreModelSelection(outlineModelSelect, OUTLINE_MODEL_STORAGE);
         restoreModelSelection(chapterModelSelect, MODEL_STORAGE);
-        restoreModelSelection(openaiTTSModelSelect, OPENAI_TTS_MODEL_STORAGE);
-        openAIVoicePreference = localStorage.getItem(OPENAI_VOICE_STORAGE) || 'alloy';
+        const savedTTSModel = localStorage.getItem(OPENAI_TTS_MODEL_STORAGE);
+        openaiTTSModelSelect.value = normalizePlaybackModel(savedTTSModel);
+        if (savedTTSModel && savedTTSModel !== openaiTTSModelSelect.value) {
+            localStorage.setItem(OPENAI_TTS_MODEL_STORAGE, openaiTTSModelSelect.value);
+        }
+        const savedVoice = localStorage.getItem(OPENAI_VOICE_STORAGE);
+        openAIVoicePreference = openAIVoiceOptions.some(option => option.value === savedVoice)
+            ? savedVoice : DEFAULT_REALTIME_VOICE;
         browserVoicePreference = localStorage.getItem(BROWSER_VOICE_STORAGE) || '';
         const instr = localStorage.getItem(OPENAI_INSTRUCTIONS_STORAGE) || '';
         if (openaiInstructionsTextarea) openaiInstructionsTextarea.value = instr;
@@ -688,7 +687,7 @@ window.addEventListener('DOMContentLoaded', () => {
     });
     openaiInstructionsTextarea?.addEventListener('input', persistVoiceInstructions);
     openaiTTSModelSelect.addEventListener('change', () => {
-        if (activePlayback && activePlayback.browserVoiceMode !== isBrowserVoiceMode()) stopPlayback();
+        if (activePlayback && activePlayback.ttsModel !== openaiTTSModelSelect.value) stopPlayback();
         try { localStorage.setItem(OPENAI_TTS_MODEL_STORAGE, openaiTTSModelSelect.value); } catch (e) { /* storage unavailable */ }
         updatePlaybackVoiceUI();
         if (shouldUseCustomInstructionsTextarea() && openaiInstructionsTextarea && !openaiInstructionsTextarea.value && openaiInstructionsSelect) {
@@ -1341,45 +1340,6 @@ function normalizeStartCharToParagraph(paragraphs, startChar) {
     const idx = findParagraphIndexByChar(paragraphs, startChar);
     if (idx === -1) return paragraphs[paragraphs.length - 1].start;
     return paragraphs[idx].start;
-}
-
-function buildParagraphChunksFromParagraphs(paragraphs, startIndex, fullText, minChars = 400) {
-    if (!paragraphs.length) {
-        const trimmed = (fullText || '').trim();
-        if (!trimmed) return [];
-        return [{
-            text: trimmed,
-            start: 0,
-            end: fullText.length
-        }];
-    }
-
-    const chunks = [];
-    let index = startIndex < 0 ? 0 : Math.min(startIndex, paragraphs.length - 1);
-
-    while (index < paragraphs.length) {
-        let chunkStart = paragraphs[index].start;
-        let chunkEnd = paragraphs[index].end;
-        let lastParagraphIdx = index;
-
-        while ((chunkEnd - chunkStart) < minChars && lastParagraphIdx + 1 < paragraphs.length) {
-            lastParagraphIdx++;
-            chunkEnd = paragraphs[lastParagraphIdx].end;
-        }
-
-        const slice = fullText.slice(chunkStart, chunkEnd).trim();
-        if (slice) {
-            chunks.push({
-                text: slice,
-                start: chunkStart,
-                end: chunkEnd
-            });
-        }
-
-        index = lastParagraphIdx + 1;
-    }
-
-    return chunks;
 }
 
 // Return the currently selected language code (e.g., 'en', 'de') or null
@@ -2267,7 +2227,7 @@ if (downloadChapterBtn) {
         if (!downloadableChapterUrl) return;
         const link = document.createElement('a');
         link.href = downloadableChapterUrl;
-        link.download = downloadableChapterFilename || 'chapter.mp3';
+        link.download = downloadableChapterFilename || 'chapter.wav';
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -2419,9 +2379,9 @@ function applyImportedSettings(importedSettings) {
         } catch (e) {
         }
     }
-    if ('openaiVoice' in importedSettings &&
-        openAIVoiceOptions.some(option => option.value === importedSettings.openaiVoice)) {
-        openAIVoicePreference = importedSettings.openaiVoice;
+    if ('openaiVoice' in importedSettings) {
+        openAIVoicePreference = openAIVoiceOptions.some(option => option.value === importedSettings.openaiVoice)
+            ? importedSettings.openaiVoice : DEFAULT_REALTIME_VOICE;
         try {
             localStorage.setItem(OPENAI_VOICE_STORAGE, openAIVoicePreference);
         } catch (e) { /* storage unavailable */ }
@@ -2447,8 +2407,9 @@ function applyImportedSettings(importedSettings) {
         }
     }
     if ('openaiTTSModel' in importedSettings && openaiTTSModelSelect) {
-        if (activePlayback && (importedSettings.openaiTTSModel === BROWSER_TTS_MODEL) !== activePlayback.browserVoiceMode) stopPlayback();
-        applySelectValueWithWarning(openaiTTSModelSelect, importedSettings.openaiTTSModel, 'TTS model');
+        const model = normalizePlaybackModel(importedSettings.openaiTTSModel);
+        if (activePlayback && activePlayback.ttsModel !== model) stopPlayback();
+        openaiTTSModelSelect.value = model;
         try {
             localStorage.setItem(OPENAI_TTS_MODEL_STORAGE, openaiTTSModelSelect.value || '');
         } catch (e) {
@@ -2481,6 +2442,17 @@ function startPlayback(chapterIdx = null, startChar = 0) {
     queuedPrefetch = null;
     const session = new PlaybackSession(chapterIdx);
     activePlayback = session;
+    if (!session.browserVoiceMode) {
+        // Create/unlock Web Audio inside the user gesture, before network waits.
+        try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) throw new Error('Web Audio is not available on this device');
+            session.realtimeContext = new AudioContextClass();
+            setRealtimeAudioPaused(session, false);
+        } catch (error) {
+            session.realtimeAudioError = error;
+        }
+    }
     if (chapterIdx !== null && outline[chapterIdx]) {
         selectOutlineIndex(chapterIdx, false);
         saveReadingPosition(chapterIdx, startChar);
@@ -2495,9 +2467,10 @@ function stopPlayback(keepWakeLock = false) {
     if (session) {
         saveCurrentPlaybackPosition(session);
         activePlayback = null;
-        // The abort listener in playAudioChunk also settles the pending media promise
-        // and disposes the session's own audio element.
+        // Abort the socket and stop only this session's scheduled audio.
         session.controller.abort();
+        session.realtimePlayer?.close();
+        session.realtimeContext?.close().catch(() => {});
         session.resume?.();
         clearTTSHighlights();
     }
@@ -2521,10 +2494,8 @@ function setPlaybackPaused(paused) {
     session.paused = paused;
     if (paused) {
         session.resumePromise = new Promise(resolve => { session.resume = resolve; });
-        // Ignore the rejection of a play() attempt interrupted by pause().
-        session.playAttempt++;
         saveCurrentPlaybackPosition(session);
-        session.audio?.pause();
+        setRealtimeAudioPaused(session, true);
         if (session.utterance) window.speechSynthesis.pause();
         logActivity('⏸️ Playback paused');
     } else {
@@ -2532,20 +2503,33 @@ function setPlaybackPaused(paused) {
         session.resume = null;
         session.resumePromise = null;
         // If still buffering, the playback loop will start audio when ready.
-        if (session.audio) playSessionAudio(session);
-        else if (session.utterance) window.speechSynthesis.resume();
+        setRealtimeAudioPaused(session, false);
+        if (session.utterance) window.speechSynthesis.resume();
         logActivity('▶️ Playback resumed');
     }
     updatePlayButtonState();
 }
 
+function setRealtimeAudioPaused(session, paused) {
+    const context = session.realtimeContext;
+    if (!context || context.state === 'closed') return;
+    const report = error => {
+        if (session.isCurrent() && session.paused === paused) session.realtimeAudioError = error;
+    };
+    try {
+        const operation = paused ? context.suspend() : context.resume();
+        operation.then(() => report(null), report);
+    } catch (error) {
+        report(error);
+    }
+}
+
 function currentPlaybackChar(session) {
     if (session.utterance) return session.speechPosition;
-    const {audio, chunk} = session;
-    if (!audio || !chunk) return null;
-    const progress = Number.isFinite(audio.duration) && audio.duration > 0
-        ? Math.max(0, Math.min(1, audio.currentTime / audio.duration)) : 0;
-    return Math.min(chunk.end - 1, chunk.start + Math.floor((chunk.end - chunk.start) * progress));
+    const player = session.realtimePlayer;
+    const chunk = session.realtimeChunk;
+    if (!player || !chunk) return null;
+    return Math.min(chunk.end - 1, chunk.start + Math.floor((chunk.end - chunk.start) * player.progress()));
 }
 
 function saveCurrentPlaybackPosition(session) {
@@ -2853,10 +2837,11 @@ async function speakBrowserChunk(session, synth, voice, chunk) {
 
 async function speakChapterWithOpenAI(session, idx, startChar = 0) {
     session.check();
-    const item = outline[idx];
-    const text = item.chapterText;
-    const paragraphs = splitTextIntoParagraphs(text);
-    const normalizedStart = normalizeStartCharToParagraph(paragraphs,
+    if (navigator.onLine === false) throw new PlaybackUnavailableError('OpenAI Realtime needs internet. Select Browser Voice to read offline.');
+    if (session.realtimeAudioError) throw session.realtimeAudioError;
+    if (!session.realtimeContext) throw new Error('Web Audio is unavailable');
+    const text = outline[idx].chapterText;
+    const normalizedStart = normalizeStartCharToParagraph(splitTextIntoParagraphs(text),
         startChar > 0 && startChar < text.length ? startChar : 0);
     saveReadingPosition(idx, normalizedStart);
 
@@ -2867,177 +2852,160 @@ async function speakChapterWithOpenAI(session, idx, startChar = 0) {
         key = getApiKey();
         if (key) refreshModelLists();
     }
-    if (!key) throw new Error('OpenAI API key required for OpenAI TTS');
+    if (!key) throw new Error('OpenAI API key required for Realtime speech');
 
-    const voice = openaiVoiceSelect?.value || 'alloy';
+    const voice = openaiVoiceSelect.value || DEFAULT_REALTIME_VOICE;
     const instructions = getCurrentVoiceInstructions();
-    const model = openaiTTSModelSelect?.value || 'tts-1-hd';
-    const chunks = buildParagraphChunksFromParagraphs(paragraphs,
-        findParagraphIndexByChar(paragraphs, normalizedStart), text);
+    const chunks = window.RealtimeSpeech.splitText(text, normalizedStart);
     if (!chunks.length) throw new Error('No readable chapter text');
 
-    logActivity(`🔊 Speaking chapter ${idx + 1} in ${chunks.length} audio chunk(s)`);
-    await playOpenAIChunks(session, idx, chunks, voice, instructions, model, key, normalizedStart === 0);
+    logActivity(`🔊 Speaking chapter ${idx + 1} using ${session.ttsModel} / ${voice} in ${chunks.length} realtime chunk(s)`);
+    await playRealtimeChunks(session, idx, chunks, voice, instructions, key, normalizedStart === 0);
 }
 
-// A prefetched promise can reject long before it is awaited. Convert it to an
-// outcome immediately so there is no unhandled rejection while audio is playing.
-function prefetchAudio(session, chunk, voice, instructions, model, key) {
-    return fetchOpenAITTS(chunk.text, voice, instructions, model, key, session.signal)
-        .then(buffer => ({buffer}), error => ({error}));
-}
+// A single connection per chapter with at most one prefetched response.
+// The next text chunk can be synthesized while the current audio drains; only
+// the current chunk is ever scheduled for playback.
+async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructions, key, captureForDownload) {
+    let connection = null;
+    let transport = new AbortController();
+    const abortTransport = () => transport.abort(session.signal.reason);
+    session.signal.addEventListener('abort', abortTransport, {once: true});
+    if (session.signal.aborted) abortTransport();
+    let pending = null;
+    const collected = captureForDownload ? [] : null;
 
-async function playOpenAIChunks(session, chapterIdx, chunks, voice, instructions, model, key, captureForDownload) {
-    const collectedBuffers = captureForDownload ? [] : null;
-    let pending = prefetchAudio(session, chunks[0], voice, instructions, model, key);
-    for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i];
-        session.check();
-        session.phase = 'buffering';
-        updatePlayButtonState();
-        saveReadingPosition(chapterIdx, chunk.start);
-        logActivity(`🔊 Waiting for audio chunk ${i + 1}/${chunks.length} of chapter ${chapterIdx + 1}`);
-        let nextPending = null;
-        const buffer = await retryPlaybackOperation(session,
-            `OpenAI speech chunk ${i + 1}/${chunks.length} of chapter ${chapterIdx + 1}`, async attempt => {
-                // Consume the existing prefetch on the first attempt, then
-                // request fresh audio if fetching or playing that chunk failed.
-                const currentPending = attempt === 0 ? pending
-                    : prefetchAudio(session, chunk, voice, instructions, model, key);
-                const result = await session.wait(currentPending);
+    function closeTransport() {
+        transport.abort();
+        connection?.close();
+        connection = null;
+    }
+
+    function startPart(chunk) {
+        const controller = transport;
+        const part = {buffers: [], onAudio: null};
+        part.outcome = (async () => {
+            try {
                 session.check();
-                if (result.error) throw result.error;
-                if (!result.buffer) throw new Error('No audio returned from OpenAI');
-
-                await session.waitUntilResumed();
-                // Prefetch the following chunk only once, even if the current
-                // chunk fails during playback and has to be retried.
-                if (!nextPending && i + 1 < chunks.length) {
-                    nextPending = prefetchAudio(session, chunks[i + 1], voice, instructions, model, key);
+                if (navigator.onLine === false) throw new PlaybackUnavailableError('OpenAI Realtime needs internet.');
+                if (!connection || connection.closed) {
+                    const opened = await window.RealtimeSpeech.Connection.open(key, session.ttsModel, voice, instructions, controller.signal);
+                    if (controller.signal.aborted) {
+                        opened.close();
+                        throw controller.signal.reason;
+                    }
+                    connection = opened;
                 }
+                session.check();
+                if (controller.signal.aborted) throw controller.signal.reason;
+                await connection.speak(chunk.text, bytes => {
+                    if (!session.isCurrent()) return;
+                    part.buffers.push(bytes);
+                    part.onAudio?.(bytes);
+                });
+                return {buffers: part.buffers};
+            } catch (error) {
+                return {error};
+            }
+        })();
+        return part;
+    }
+    try {
+        for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            let nextPending = null;
+            await retryPlaybackOperation(session,
+                `Realtime speech chunk ${i + 1}/${chunks.length} of chapter ${chapterIdx + 1}`, async attempt => {
+                if (attempt > 0) {
+                    // Discard any failed response and lookahead before retrying.
+                    // Await an in-flight prefetch before reusing its connection slot.
+                    closeTransport();
+                    await session.wait(Promise.all([pending?.outcome, nextPending?.outcome]));
+                    transport = new AbortController();
+                    nextPending = null;
+                    pending = null;
+                }
+                session.check();
+                session.phase = 'buffering';
+                updatePlayButtonState();
                 saveReadingPosition(chapterIdx, chunk.start);
-                await playAudioChunk(session, result.buffer, chunk);
-                return result.buffer;
-            });
-        if (collectedBuffers) collectedBuffers.push(buffer);
-        pending = nextPending;
-    }
-    if (collectedBuffers?.length) prepareChapterAudioDownload(chapterIdx, collectedBuffers);
-}
-
-function playSessionAudio(session) {
-    const audio = session.audio;
-    if (!session.isCurrent() || session.paused || !audio || audio.ended) return;
-    const attempt = ++session.playAttempt;
-    // A previous play() call may reject after Pause/Resume or Stop. It no longer
-    // owns the current play attempt and must not fail the session.
-    const onError = err => {
-        if (session.isCurrent() && session.audio === audio &&
-            session.playAttempt === attempt && !session.paused) session.rejectAudio?.(err);
-    };
-    try {
-        Promise.resolve(audio.play()).catch(onError);
-    } catch (err) {
-        onError(err);
-    }
-}
-
-async function playAudioChunk(session, buffer, chunk) {
-    session.check();
-    const url = URL.createObjectURL(new Blob([buffer], {type: 'audio/mpeg'}));
-    let audio;
-    try {
-        audio = new Audio(url);
-        session.audio = audio;
-        session.chunk = chunk;
-        session.phase = 'playing';
-        updatePlayButtonState();
-        highlightParagraphForCharIndex(chunk.start);
-        await new Promise((resolve, reject) => {
-            let settled = false;
-            const finish = (error) => {
-                if (settled) return;
-                settled = true;
-                session.signal.removeEventListener('abort', abort);
-                audio.ontimeupdate = audio.onended = audio.onerror = null;
-                if (error) reject(error);
-                else resolve();
-            };
-            const abort = () => {
-                finish(new DOMException('Playback cancelled', 'AbortError'));
-                audio.pause();
-            };
-            session.rejectAudio = finish;
-            session.signal.addEventListener('abort', abort, {once: true});
-            let lastSaveTime = 0;
-            audio.ontimeupdate = () => {
-                if (!session.isCurrent() || session.audio !== audio) return;
-                const char = currentPlaybackChar(session);
-                if (char === null) return;
-                if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(char);
-                if (Date.now() - lastSaveTime > 10000) {
-                    saveReadingPosition(session.chapterIdx, char);
-                    lastSaveTime = Date.now();
+                const part = pending || (pending = startPart(chunk));
+                const player = new window.RealtimeSpeech.PCMPlayer(session.realtimeContext);
+                session.realtimePlayer = player;
+                session.realtimeChunk = chunk;
+                let started = false;
+                let lastSave = Date.now();
+                const append = bytes => {
+                    session.check();
+                    player.append(bytes);
+                    if (!started && player.samples) {
+                        started = true;
+                        session.phase = 'playing';
+                        updatePlayButtonState();
+                        if (currentParagraphChapterIdx === chapterIdx) highlightParagraphForCharIndex(chunk.start);
+                    }
+                };
+                const timer = setInterval(() => {
+                    if (!session.isCurrent() || session.paused) return;
+                    const char = currentPlaybackChar(session);
+                    if (char === null) return;
+                    if (currentParagraphChapterIdx === chapterIdx) highlightParagraphForCharIndex(char);
+                    if (Date.now() - lastSave > 10000) {
+                        saveReadingPosition(chapterIdx, char);
+                        lastSave = Date.now();
+                    }
+                }, 250);
+                try {
+                    // Replay PCM already received during lookahead, then stream new deltas.
+                    part.buffers.forEach(append);
+                    part.onAudio = append;
+                    const result = await session.wait(part.outcome);
+                    session.check();
+                    if (result.error) throw result.error;
+                    if (session.realtimeAudioError) throw session.realtimeAudioError;
+                    if (i + 1 < chunks.length) nextPending = startPart(chunks[i + 1]);
+                    const drained = player.drain();
+                    // A suspended/interrupted browser audio clock must not hang
+                    // playback forever. Paused time is explicitly excluded.
+                    let lastClock = session.realtimeContext.currentTime;
+                    let lastProgress = Date.now();
+                    while (player.nodes.size) {
+                        if (session.paused) {
+                            await session.waitUntilResumed();
+                            lastClock = session.realtimeContext.currentTime;
+                            lastProgress = Date.now();
+                        }
+                        await session.wait(Promise.race([drained, session.delay(250)]));
+                        session.check();
+                        if (session.realtimeAudioError) throw session.realtimeAudioError;
+                        const clock = session.realtimeContext.currentTime;
+                        if (session.paused || clock > lastClock) lastProgress = Date.now();
+                        else if (Date.now() - lastProgress > 120000) throw new Error('Realtime audio playback stalled');
+                        lastClock = clock;
+                    }
+                    await session.waitUntilResumed();
+                    if (collected) collected.push(...result.buffers);
+                } catch (error) {
+                    // Stop any synthesis/lookahead immediately on local audio failure.
+                    closeTransport();
+                    throw error;
+                } finally {
+                    clearInterval(timer);
+                    part.onAudio = null;
+                    if (player.nodes.size) saveCurrentPlaybackPosition(session);
+                    player.close();
+                    if (session.realtimePlayer === player) {
+                        session.realtimePlayer = null;
+                        session.realtimeChunk = null;
+                    }
                 }
-            };
-            audio.onended = () => finish();
-            audio.onerror = () => finish(new Error(audio.error?.message || 'Audio playback failed'));
-            playSessionAudio(session);
-        });
+            });
+            pending = nextPending;
+        }
+        session.check();
+        if (collected?.length) prepareChapterAudioDownload(chapterIdx, collected);
     } finally {
-        // The audio element and object URL are local to this invocation.
-        try {
-            if (audio) {
-                if (!audio.ended) saveCurrentPlaybackPosition(session);
-                audio.ontimeupdate = audio.onended = audio.onerror = null;
-                audio.pause();
-                audio.removeAttribute('src');
-                audio.load();
-            }
-        } finally {
-            URL.revokeObjectURL(url);
-            if (session.audio === audio) {
-                session.audio = null;
-                session.chunk = null;
-                session.rejectAudio = null;
-            }
-        }
+        closeTransport();
+        session.signal.removeEventListener('abort', abortTransport);
     }
-}
-
-async function fetchOpenAITTS(text, voice, instructions, model, apiKey, signal) {
-    // Call OpenAI TTS endpoint - return ArrayBuffer of audio (MP3)
-    const payload = {
-        model: model || 'tts-1-hd', // if user selects tts-1 it will be passed through unchanged
-        voice: voice,
-        input: text
-    };
-
-    // Add instructions if provided
-    if (instructions) {
-        payload.instructions = instructions;
-    }
-
-    const resp = await fetch('https://api.openai.com/v1/audio/speech', {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify(payload),
-        signal
-    });
-
-    if (!resp.ok) {
-        const textErr = await resp.text();
-        let msg = `OpenAI TTS error ${resp.status}: ${resp.statusText}`;
-        try {
-            const json = JSON.parse(textErr);
-            msg = json.error?.message || msg;
-        } catch (e) {
-        }
-        throw new Error(msg + '\n' + textErr);
-    }
-
-    return await resp.arrayBuffer();
 }
