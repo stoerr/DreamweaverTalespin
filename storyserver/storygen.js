@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage} = require('./openai');
 const {spawn} = require('child_process');
 const {PassThrough} = require('stream');
@@ -198,10 +199,16 @@ function buildFeedResponse(text) {
     };
 }
 
-function buildHtmlResponse(text) {
+function buildHtmlResponse(text, nonce) {
+    // These pages share an origin with the SPA, whose localStorage contains API keys.
+    // In particular, rendered chapter Markdown must not be able to execute scripts.
+    const scriptPolicy = nonce ? "'nonce-" + nonce + "'" : "'none'";
     return {
         statusCode: 200,
-        headers: {'Content-Type': 'text/html; charset=utf-8'},
+        headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Security-Policy': "script-src " + scriptPolicy + "; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
+        },
         body: text
     };
 }
@@ -1256,7 +1263,7 @@ async function servePlaylist(slug, serverConfig) {
     return buildPlaylistResponse(playlistStatus.text);
 }
 
-function buildIndexHtml(slug, config, outline, hasCover, baseUrl) {
+function buildIndexHtml(slug, config, outline, hasCover, baseUrl, nonce) {
     var safeSlug = xmlEscape(slug);
     var base = (baseUrl || '').replace(/\/+$/, '');
     var coverPath = '/stories/' + safeSlug + '/cover.jpg';
@@ -1376,7 +1383,7 @@ function buildIndexHtml(slug, config, outline, hasCover, baseUrl) {
         chapterSection +
         '</div>' +
         '</div>' +
-        '<script>' +
+        '<script nonce="' + nonce + '">' +
         '(function(){' +
         'var slug="' + safeSlug + '";' +
         'var btn=document.getElementById("generate-btn");' +
@@ -1389,7 +1396,7 @@ function buildIndexHtml(slug, config, outline, hasCover, baseUrl) {
         '</body></html>';
 }
 
-function buildChapterHtml(slug, chapterIndex) {
+function buildChapterHtml(slug, chapterIndex, nonce) {
     var safeSlug = xmlEscape(slug);
     var idx = chapterIndex;
     var prev = idx > 1 ? '<a class="btn btn-outline-primary me-2" href="/stories/' + safeSlug + '/chapters/' + (idx - 1) + '.html">&laquo; Previous</a>' : '';
@@ -1399,7 +1406,7 @@ function buildChapterHtml(slug, chapterIndex) {
         '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<title>Chapter ' + idx + '</title>' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
-        '<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>' +
+        '<script nonce="' + nonce + '" src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>' +
         '<style>body{background:#f8fafc;} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} .chapter-body h1{font-size:1.6rem;margin-bottom:1rem;} .chapter-body p{line-height:1.7;}</style>' +
         '</head><body>' +
         '<div class="container py-4">' +
@@ -1413,7 +1420,7 @@ function buildChapterHtml(slug, chapterIndex) {
         '<div id="chapter-content" class="chapter-body"></div>' +
         '</div>' +
         '</div>' +
-        '<script>' +
+        '<script nonce="' + nonce + '">' +
         '(function(){' +
         'var slug="' + safeSlug + '";' +
         'var idx=' + idx + ';' +
@@ -1493,7 +1500,7 @@ function buildStoryListHtml(stories) {
         '<style>body{background:linear-gradient(135deg,#fdfbfb 0%,#ebedee 100%);} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} </style>' +
         '</head><body>' +
         '<div class="container py-4">' +
-        '<div class="mb-4"><h1 class="h3">Stories</h1><p class="text-muted">Available story configurations detected under stories/.</p></div>' +
+        '<div class="mb-4"><h1 class="h3">Stories</h1><p class="text-muted">Available story configurations detected under stories/.</p><a class="btn btn-primary" href="/weaver/">Open Dreamweaver</a></div>' +
         cards +
         '</div>' +
         '</body></html>';
@@ -1508,8 +1515,9 @@ async function serveStoryIndex(slug, serverConfig) {
     const coverRes = await ensureCover(slug, paths, storyConfig).catch(function () { return null; });
     const coverReady = coverRes && coverRes.status === 'ready';
     const outline = await loadOutline(paths);
-    const html = buildIndexHtml(slug, storyConfig, outline, coverReady, serverConfig.baseUrl);
-    return buildHtmlResponse(html);
+    const nonce = randomBytes(18).toString('base64');
+    const html = buildIndexHtml(slug, storyConfig, outline, coverReady, serverConfig.baseUrl, nonce);
+    return buildHtmlResponse(html, nonce);
 }
 
 async function serveChapterHtml(slug, chapterIndex, serverConfig) {
@@ -1519,8 +1527,9 @@ async function serveChapterHtml(slug, chapterIndex, serverConfig) {
     if (!storyConfRaw) return buildMissing();
     const outline = await loadOutline(paths);
     if (outline && (!outline.chapters || outline.chapters.length < chapterIndex)) return buildMissing();
-    const html = buildChapterHtml(slug, chapterIndex);
-    return buildHtmlResponse(html);
+    const nonce = randomBytes(18).toString('base64');
+    const html = buildChapterHtml(slug, chapterIndex, nonce);
+    return buildHtmlResponse(html, nonce);
 }
 
 async function serveStoryList(serverConfig) {

@@ -45,11 +45,16 @@ Always run from the working directory (the one containing server.conf):
 
 Check that it started: look at ./logs/dreamweaver.log for the line
 "Story server listening on port ...", then open http://localhost:3100/ (story list)
-(use your port). The PID is in ./logs/dreamweaver.pid.
+(use your port). Open http://localhost:3100/weaver/ for the included browser
+app. The app uses its own browser-local OpenAI API key; use HTTPS or localhost
+for clipboard access and offline support. The PID is in ./logs/dreamweaver.pid.
 To run in the foreground instead: node INSTALL_DIR/storyserver/server.js
 
 Importing a story
 -----------------
+In the browser app, use Transfer to Server, enter the importToken and story ID,
+and upload. When opened at /weaver/, the server URL is prefilled.
+Alternatively:
     INSTALL_DIR/bin/uploadstory.sh <file|-> [slug]
 
 - <file> is a JSON file created by the browser app's "Export Story Data"

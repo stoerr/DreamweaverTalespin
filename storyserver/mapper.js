@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const {serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
@@ -44,11 +46,74 @@ async function readRequestBody(req, limitBytes) {
     });
 }
 
+// Serve only the public SPA assets, never files from the server's working directory.
+const WEAVER_ROOT = path.join(__dirname, '..', 'docs');
+const WEAVER_FILES = new Map([
+    ['index.html', 'text/html; charset=utf-8'],
+    ['app.js', 'application/javascript; charset=utf-8'],
+    ['createstory.js', 'application/javascript; charset=utf-8'],
+    ['realtime-speech.js', 'application/javascript; charset=utf-8'],
+    ['sw.js', 'application/javascript; charset=utf-8'],
+    ['style.css', 'text/css; charset=utf-8'],
+    ['favicon.ico', 'image/x-icon'],
+    ['DALLE-DreamweaverTalespin-Profile.jpg', 'image/jpeg'],
+    ['prompts/outline.md', 'text/markdown; charset=utf-8'],
+    ['prompts/chapter.md', 'text/markdown; charset=utf-8'],
+    ['prompts/realtime-speech.md', 'text/markdown; charset=utf-8'],
+    ['prompts/storyprompt-examples.json', 'application/json; charset=utf-8'],
+    ['schemas/story-outline.schema.json', 'application/json; charset=utf-8']
+]);
+
+async function serveWeaver(method, parsed, res) {
+    if (method !== 'GET' && method !== 'HEAD') {
+        res.setHeader('Allow', 'GET, HEAD');
+        sendResponse(res, {statusCode: 405, headers: {'Content-Type': 'text/plain'}, body: 'Method not allowed'});
+        return;
+    }
+    // A trailing slash ensures the SPA's relative asset URLs and service worker
+    // resolve under /weaver/ instead of the server root.
+    if (parsed.pathname === '/weaver') {
+        sendResponse(res, {statusCode: 302, headers: {'Location': '/weaver/' + parsed.search}});
+        return;
+    }
+    const asset = parsed.pathname.slice('/weaver/'.length) || 'index.html';
+    const contentType = WEAVER_FILES.get(asset);
+    if (!contentType) {
+        sendResponse(res, {statusCode: 404, headers: {'Content-Type': 'text/plain'}, body: 'Not found'});
+        return;
+    }
+    try {
+        const data = await fs.promises.readFile(path.join(WEAVER_ROOT, asset));
+        sendResponse(res, {
+            statusCode: 200,
+            headers: {
+                'Content-Type': contentType,
+                'Content-Length': data.length,
+                'Cache-Control': 'no-cache',
+                'X-Content-Type-Options': 'nosniff'
+            },
+            body: method === 'HEAD' ? undefined : data
+        });
+    } catch (error) {
+        const missing = error.code === 'ENOENT' || error.code === 'ENOTDIR';
+        sendResponse(res, {
+            statusCode: missing ? 404 : 500,
+            headers: {'Content-Type': 'text/plain'},
+            body: missing ? 'Not found' : 'Unable to read SPA asset'
+        });
+    }
+}
+
 async function handleRequest(req, res, serverConfig) {
     const method = req.method || 'GET';
 
     const parsed = new URL(req.url, 'http://localhost');
     const pathname = parsed.pathname || '/';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (pathname === '/weaver' || pathname.startsWith('/weaver/')) {
+        await serveWeaver(method, parsed, res);
+        return;
+    }
     if (pathname === '/') {
         res.statusCode = 302;
         res.setHeader('Location', '/storyindex.html');

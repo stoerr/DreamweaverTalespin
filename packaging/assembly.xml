@@ -2,7 +2,7 @@
 <!--
   Layout of the distribution zip (files at the top level, no wrapping folder).
   bin/start.sh runs storyserver/server.js relative to its own location, so bin/,
-  storyserver/ and docs/prompts/ must stay siblings.
+  storyserver/ and docs/ must stay siblings.
 -->
 <assembly xmlns="http://maven.apache.org/ASSEMBLY/2.1.0"
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -37,13 +37,21 @@
             <directoryMode>0755</directoryMode>
         </fileSet>
 
-        <!-- Default prompts loaded by storyserver/storygen.js -->
+        <!-- Public SPA assets served under /weaver/ (including server prompts) -->
         <fileSet>
-            <directory>${project.basedir}/docs/prompts</directory>
-            <outputDirectory>docs/prompts</outputDirectory>
+            <directory>${project.basedir}/docs</directory>
+            <outputDirectory>docs</outputDirectory>
             <includes>
-                <include>outline.md</include>
-                <include>chapter.md</include>
+                <include>index.html</include>
+                <include>app.js</include>
+                <include>createstory.js</include>
+                <include>realtime-speech.js</include>
+                <include>sw.js</include>
+                <include>style.css</include>
+                <include>favicon.ico</include>
+                <include>DALLE-DreamweaverTalespin-Profile.jpg</include>
+                <include>prompts/**</include>
+                <include>schemas/**</include>
             </includes>
             <fileMode>0644</fileMode>
             <directoryMode>0755</directoryMode>

@@ -2,7 +2,7 @@
 <!--
   Packaging only: there is no Java code in this project. `mvn package` builds
   target/DreamweaverTalespin-${project.version}.zip, a self-contained distribution of the
-  Node.js story server (storyserver/, bin/ scripts, prompts, config example).
+  Node.js story server (storyserver/, bin/ scripts, docs/ SPA, config example).
   Requires Node 12+ on the target machine; there are no npm dependencies.
 
   Releases: `mvn release:prepare release:perform` (run by the Release workflow)

@@ -2057,7 +2057,8 @@ function openTransferDialog() {
     try {
         saved = JSON.parse(localStorage.getItem(STORY_SERVER_STORAGE) || '{}') || {};
     } catch (error) { /* allow entering fresh settings */ }
-    transferURL.value = saved.url || '';
+    // When the SPA is served by the story server, default to the same origin.
+    transferURL.value = saved.url || (window.location.pathname.startsWith('/weaver/') ? window.location.origin : '');
     transferKey.value = saved.key || '';
     transferId.value = saved.id || (storyTitle || '').normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
