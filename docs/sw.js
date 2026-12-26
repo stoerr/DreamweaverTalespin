@@ -1,10 +1,10 @@
 // Cache the static SPA shell, not story data, credentials or OpenAI responses.
 // Network-first keeps updates visible; a cached shell supports offline reloads.
-const CACHE = 'dreamweaver-talespin-shell-v1';
+const CACHE = 'dreamweaver-talespin-shell-v2';
 const indexURL = new URL('index.html', self.registration.scope).href;
 const shell = [
-    'index.html', 'app.js', 'createstory.js', 'style.css', 'favicon.ico',
-    'prompts/outline.md', 'prompts/chapter.md', 'prompts/storyprompt-examples.json'
+    'index.html', 'app.js', 'createstory.js', 'realtime-speech.js', 'style.css', 'favicon.ico',
+    'prompts/outline.md', 'prompts/chapter.md', 'prompts/storyprompt-examples.json', 'schemas/story-outline.schema.json'
 ].map(path => new URL(path, self.registration.scope).href);
 const optional = [
     'https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css',
