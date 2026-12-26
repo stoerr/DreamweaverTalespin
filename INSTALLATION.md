@@ -112,6 +112,7 @@ Check that it is running:
 
 - `logs/dreamweaver.log` should contain `Story server listening on port 3100`.
 - Open <http://localhost:3100/> in a browser (use your port). It redirects (HTTP 302) to the story list at `/storyindex.html`.
+- Open <http://localhost:3100/weaver/> for the Dreamweaver browser app. `/weaver` redirects to `/weaver/`. The packaged distribution includes the app; no separate web server is required. The app still uses your browser's OpenAI API key, stored per origin in localStorage. Use HTTPS (or localhost) for browser features such as clipboard access and the offline service worker.
 - The process ID is in `logs/dreamweaver.pid`.
 
 To run in the foreground instead (stop with Ctrl+C):
@@ -122,7 +123,9 @@ node ~/DreamweaverTalespin/storyserver/server.js
 
 ## Import a story
 
-Stories exported from the browser app ("Export Story Data") can be imported with:
+Use **Transfer to Server** in the browser app to upload directly to the story server; when opened at `/weaver/`, the URL defaults to the current server. Enter its `importToken` and the story ID.
+
+Alternatively, stories exported from the browser app ("Export Story Data") can be imported with:
 
 ```sh
 ~/DreamweaverTalespin/bin/uploadstory.sh <file.json|-> [slug]

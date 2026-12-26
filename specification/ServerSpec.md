@@ -51,7 +51,14 @@ Required files and directories:
 
 2. HTTP API
 
-All endpoints are under /stories/{slug}/….
+Story-specific endpoints are under /stories/{slug}/….
+
+2.0 Dreamweaver SPA
+• GET or HEAD /weaver redirects to /weaver/.
+• GET or HEAD /weaver/ serves the browser app from the installation's docs/ directory; the public assets (JavaScript, CSS, icons, prompts, schema, service worker) are served below the same prefix.
+• Unknown assets return 404; methods other than GET and HEAD return 405. No server configuration or story files are served by this route.
+• The browser app remains client-side. It uses its own OpenAI key in browser localStorage and can upload to the same server via the import endpoint. The original / and /storyindex.html routes remain the story index.
+• Server-generated HTML uses a nonce-based Content Security Policy to prevent injected scripts in chapter Markdown from accessing SPA storage on the same origin.
 
 2.0 Import story (server-side creation)
 • POST /stories/{slug} with JSON body (version 1 export)
