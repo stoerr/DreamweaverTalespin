@@ -1557,16 +1557,20 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         })
     };
 
+    // The SPA can use browser speech or Realtime, but the server generates
+    // downloadable speech through the Audio Speech API. Use server defaults in that case.
+    const useServerSpeech = typeof settings.openaiTTSModel !== 'string' || !settings.openaiTTSModel || settings.openaiTTSModel === 'browser-voice'
+        || settings.openaiTTSModel.startsWith('gpt-realtime');
     const config = {
         title: outline.title,
         language: settings.language || null,
         storyIdea: settings.storyPrompt || '',
-        model: settings.model || serverConfig.chatModel || DEFAULT_CHAT_MODEL,
+        model: settings.chapterModel || settings.model || serverConfig.chatModel || DEFAULT_CHAT_MODEL,
         temperature: settings.temperature !== undefined ? settings.temperature : (serverConfig.temperature !== undefined ? serverConfig.temperature : DEFAULT_TEMPERATURE),
         outlinePrompt: settings.outlineSystemPrompt || serverConfig.outlinePrompt || DEFAULT_OUTLINE_PROMPT,
         chapterPrompt: settings.chapterSystemPrompt || serverConfig.chapterPrompt || DEFAULT_CHAPTER_PROMPT,
-        ttsModel: settings.openaiTTSModel || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
-        voice: settings.openaiVoice || serverConfig.voice || DEFAULT_VOICE,
+        ttsModel: (!useServerSpeech && settings.openaiTTSModel) || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
+        voice: (!useServerSpeech && settings.openaiVoice) || serverConfig.voice || DEFAULT_VOICE,
         ttsInstructions: settings.openaiInstructions || ''
     };
 

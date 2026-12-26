@@ -20,6 +20,7 @@ const OUTLINE_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.outl
 // Store the complete story state (outline, chapters, metadata)
 const STORY_STATE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.storystate';
 const SAVED_STORIES_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.savedstories';
+const STORY_SERVER_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.storyserver';
 const SAVED_STORY_SELECTION_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.savedstoryselection';
 // Store settings (autoplay, language, system prompts)
 const SETTINGS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.settings';
@@ -766,6 +767,7 @@ function setupSectionNavigation() {
     const configuration = sections.find(section =>
         section.heading.textContent.trim() === 'Configuration');
     if (configuration) {
+        configuration.bar.classList.add('section-titlebar-with-modes');
         const modeControls = document.createElement('div');
         modeControls.className = 'section-mode-controls';
 
@@ -790,7 +792,14 @@ function setupSectionNavigation() {
         playbackModeButton.setAttribute('aria-label', 'Playback mode');
         playbackModeButton.addEventListener('click', () => applySectionMode('playback'));
 
-        modeControls.append(storyStorageButton, creationModeButton, playbackModeButton);
+        const readingModeButton = document.createElement('button');
+        readingModeButton.type = 'button';
+        readingModeButton.textContent = 'R';
+        readingModeButton.title = 'Reading mode';
+        readingModeButton.setAttribute('aria-label', 'Reading mode');
+        readingModeButton.addEventListener('click', () => applySectionMode('reading'));
+
+        modeControls.append(storyStorageButton, creationModeButton, playbackModeButton, readingModeButton);
         configuration.bar.querySelector('.section-scroll-controls').prepend(modeControls);
     }
 
@@ -799,7 +808,7 @@ function setupSectionNavigation() {
             const title = section.heading.textContent.trim();
             const keepOpen = mode === 'creation'
                 ? title !== 'Activity Log'
-                : title === 'Outline' || title === 'Chapter';
+                : title === 'Outline' || title === 'Chapter' || (mode === 'playback' && title === 'Playback');
             setSectionCollapsed(section.bar, !keepOpen);
         }
         updateTargets();
@@ -1924,6 +1933,19 @@ function updateMediaSessionState() {
 
 setupMediaSession();
 
+// Restore the original button label once, even if copied repeatedly.
+const clipboardFeedbackTimers = new WeakMap();
+function showClipboardFeedback(button, originalLabel, originalClass) {
+    clearTimeout(clipboardFeedbackTimers.get(button));
+    button.textContent = '✓ Copied to clipboard!';
+    button.classList.replace(originalClass, 'btn-success');
+    clipboardFeedbackTimers.set(button, setTimeout(() => {
+        button.textContent = originalLabel;
+        button.classList.replace('btn-success', originalClass);
+        clipboardFeedbackTimers.delete(button);
+    }, 2000));
+}
+
 // Copy whole story to clipboard
 copyStoryBtn.addEventListener('click', async () => {
     logActivity('📋 Copy Whole Story button pressed');
@@ -1979,17 +2001,7 @@ copyStoryBtn.addEventListener('click', async () => {
         await navigator.clipboard.writeText(storyText);
         logActivity(`✅ Story copied to clipboard (${chaptersWithText}/${outline.length} chapters generated)`);
 
-        // Visual feedback
-        const originalText = copyStoryBtn.textContent;
-        copyStoryBtn.textContent = '✓ Copied!';
-        copyStoryBtn.classList.add('btn-success');
-        copyStoryBtn.classList.remove('btn-outline-secondary');
-
-        setTimeout(() => {
-            copyStoryBtn.textContent = originalText;
-            copyStoryBtn.classList.remove('btn-success');
-            copyStoryBtn.classList.add('btn-outline-secondary');
-        }, 2000);
+        showClipboardFeedback(copyStoryBtn, 'Copy Whole Story', 'btn-outline-secondary');
     } catch (err) {
         console.error('Failed to copy to clipboard:', err);
         logError('Failed to copy story to clipboard', err);
@@ -2008,6 +2020,7 @@ if (exportStoryBtn) {
                 ? payload.storyState.outline.length
                 : 0;
             logActivity(`✅ Exported story data to clipboard (${chapters} outline entries)`);
+            showClipboardFeedback(exportStoryBtn, 'Export Story Data', 'btn-outline-primary');
         } catch (err) {
             logError('Failed to export story data', err);
             alert('Failed to copy the export JSON to the clipboard. Please check browser permissions.');
@@ -2015,7 +2028,127 @@ if (exportStoryBtn) {
     });
 }
 
-// Shows the import dialog (a textarea, unlike prompt() which cuts long text) and resolves with the pasted text, or null if cancelled
+// Transfer exactly the same payload as Export Story Data to the story server.
+const transferDialog = document.getElementById('story-transfer-dialog');
+const transferForm = document.getElementById('story-transfer-form');
+const transferURL = document.getElementById('story-transfer-url');
+const transferKey = document.getElementById('story-transfer-key');
+const transferId = document.getElementById('story-transfer-id');
+const transferUpload = document.getElementById('story-transfer-upload');
+const transferClose = document.getElementById('story-transfer-close');
+const transferStatus = document.getElementById('story-transfer-status');
+const transferLink = document.getElementById('story-transfer-link');
+let transferInProgress = false;
+
+function persistTransferSettings() {
+    try {
+        localStorage.setItem(STORY_SERVER_STORAGE, JSON.stringify({
+            url: transferURL.value.trim(),
+            key: transferKey.value,
+            id: transferId.value.trim()
+        }));
+    } catch (error) {
+        logActivity('⚠️ Story server settings could not be saved in local storage');
+    }
+}
+
+function openTransferDialog() {
+    let saved = {};
+    try {
+        saved = JSON.parse(localStorage.getItem(STORY_SERVER_STORAGE) || '{}') || {};
+    } catch (error) { /* allow entering fresh settings */ }
+    transferURL.value = saved.url || '';
+    transferKey.value = saved.key || '';
+    transferId.value = saved.id || (storyTitle || '').normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    transferStatus.textContent = '';
+    transferLink.hidden = true;
+    transferLink.removeAttribute('href');
+    transferDialog.showModal();
+}
+
+document.getElementById('transfer-story-btn').addEventListener('click', openTransferDialog);
+for (const input of [transferURL, transferKey, transferId]) {
+    input.addEventListener('input', persistTransferSettings);
+}
+transferClose.addEventListener('click', () => transferDialog.close());
+transferDialog.addEventListener('cancel', event => {
+    if (transferInProgress) event.preventDefault();
+});
+
+transferForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (transferInProgress) return;
+    transferLink.hidden = true;
+    transferLink.removeAttribute('href');
+    transferStatus.textContent = '';
+    let endpoint;
+    const id = transferId.value.trim();
+    try {
+        const base = new URL(transferURL.value.trim());
+        if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
+            throw new Error('Enter an HTTP(S) server base URL without credentials, query or fragment.');
+        }
+        if (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) {
+            throw new Error('Use HTTPS for the server to protect the import key and story data.');
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
+            throw new Error('Use letters, numbers, hyphens and underscores for the story ID.');
+        }
+        if (!outline.length) throw new Error('Generate an outline before transferring a story.');
+        endpoint = base.href.replace(/\/+$/, '') + '/stories/' + encodeURIComponent(id);
+    } catch (error) {
+        transferStatus.textContent = error.message;
+        return;
+    }
+
+    persistTransferSettings();
+    transferInProgress = true;
+    for (const control of [transferURL, transferKey, transferId, transferUpload, transferClose]) {
+        control.disabled = true;
+    }
+    transferStatus.textContent = 'Uploading story…';
+    logActivity('📤 Transferring story to server');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
+    try {
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Story-Import-Token': transferKey.value
+            },
+            body: JSON.stringify(buildStoryExportPayload()),
+            credentials: 'omit',
+            redirect: 'error',
+            signal: controller.signal
+        });
+        if (!response.ok) {
+            const message = response.status === 409
+                ? 'A story with this ID already exists. Choose a different ID.'
+                : response.status === 401
+                    ? 'The server rejected the import key.'
+                    : 'Upload failed (HTTP ' + response.status + ').';
+            transferStatus.textContent = message;
+            logActivity('❌ Story transfer: ' + message);
+            return;
+        }
+        transferStatus.textContent = '✓ Story uploaded successfully.';
+        transferLink.href = endpoint + '/index.html';
+        transferLink.hidden = false;
+        logActivity('✅ Story uploaded to server');
+    } catch (error) {
+        const message = 'Could not confirm upload. Check the URL, network and server CORS configuration. The server may already have received the story.';
+        transferStatus.textContent = message;
+        logActivity('❌ Story transfer: ' + message);
+    } finally {
+        clearTimeout(timeout);
+        transferInProgress = false;
+        for (const control of [transferURL, transferKey, transferId, transferUpload, transferClose]) {
+            control.disabled = false;
+        }
+    }
+});
 function readSavedStories() {
     try {
         const parsed = JSON.parse(localStorage.getItem(SAVED_STORIES_STORAGE) || '{}');

@@ -131,6 +131,7 @@
                             <div class="playback-file-actions">
                                 <button id="copy-story-btn" class="btn btn-outline-secondary" title="Copy the whole story to the clipboard">Copy Whole Story</button>
                                 <button id="export-story-btn" class="btn btn-outline-primary" title="Copy the story data as JSON to the clipboard">Export Story Data</button>
+                                <button id="transfer-story-btn" class="btn btn-outline-primary" type="button" title="Upload story data to the story server">Transfer to Server</button>
                                 <button id="import-story-btn" class="btn btn-outline-primary" title="Import story data from a file">Import Story Data</button>
                                 <button id="download-chapter-audio" class="btn btn-outline-success d-none" type="button" title="Download the chapter as a WAV file">Download WAV</button>
                             </div>
@@ -267,6 +268,27 @@
                     <button id="import-dialog-ok" value="ok" class="btn btn-primary" title="Import the pasted story data">Import</button>
                     <button value="cancel" class="btn btn-outline-secondary" title="Close without importing">Cancel</button>
                 </div>
+            </form>
+        </dialog>
+        <dialog id="story-transfer-dialog" class="story-transfer-dialog" aria-labelledby="story-transfer-title">
+            <form id="story-transfer-form">
+                <h5 id="story-transfer-title" class="mb-3">Transfer to Server</h5>
+                <label for="story-transfer-url" class="form-label">Server base URL</label>
+                <input id="story-transfer-url" class="form-control mb-3" type="url" required
+                       placeholder="https://stories.example.com" autocomplete="url">
+                <label for="story-transfer-key" class="form-label">Import key</label>
+                <input id="story-transfer-key" class="form-control mb-3" type="password" required
+                       autocomplete="off" spellcheck="false">
+                <label for="story-transfer-id" class="form-label">Story ID</label>
+                <input id="story-transfer-id" class="form-control" type="text" required
+                       pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" autocomplete="off" spellcheck="false">
+                <div class="form-text">The server creates a new story; existing IDs cannot be overwritten. These fields, including the key, are saved in this browser.</div>
+                <div class="mt-3 d-flex gap-2">
+                    <button id="story-transfer-upload" type="submit" class="btn btn-primary">Upload</button>
+                    <button id="story-transfer-close" type="button" class="btn btn-outline-secondary">Close</button>
+                </div>
+                <div id="story-transfer-status" class="mt-2" role="status" aria-live="polite"></div>
+                <a id="story-transfer-link" target="_blank" rel="noopener noreferrer" hidden>Open story on server</a>
             </form>
         </dialog>
         <dialog id="story-storage-dialog" class="story-storage-dialog">

@@ -92,6 +92,19 @@ async function handleRequest(req, res, serverConfig) {
 
     const slug = parts[1];
 
+    // The browser SPA uses an explicit import token, not cookies. Allow
+    // cross-origin requests for this endpoint only when authentication is configured.
+    if (parts.length === 2 && serverConfig.importToken && (method === 'POST' || method === 'OPTIONS')) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        if (method === 'OPTIONS') {
+            res.setHeader('Access-Control-Allow-Methods', 'POST');
+            res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Story-Import-Token');
+            res.statusCode = 204;
+            res.end();
+            return;
+        }
+    }
+
     try {
         if (method === 'POST' && parts.length === 2) {
             if (serverConfig.importToken) {
