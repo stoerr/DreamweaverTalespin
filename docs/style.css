@@ -528,3 +528,20 @@ footer {
     }
 }
 
+
+.story-transfer-dialog {
+    width: min(96vw, 520px);
+    max-width: calc(100vw - 1rem);
+    margin: auto;
+}
+
+/* Allow the larger Configuration toolbar to fit narrow cards and phones. */
+.section-titlebar-with-modes {
+    flex-wrap: wrap;
+}
+
+.section-titlebar-with-modes .section-scroll-controls {
+    margin-left: auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+}

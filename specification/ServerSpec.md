@@ -57,6 +57,8 @@ All endpoints are under /stories/{slug}/….
 • POST /stories/{slug} with JSON body (version 1 export)
     • Creates stories/{slug}/config.json and outline.json from the provided export payload. Writes provided chapter texts to chapters/NNN.md when present.
     • 201 Created on success.
+    • For browser uploads, configure importToken in server.conf and use it in the X-Story-Import-Token header. The import endpoint supports cross-origin POST and OPTIONS when the token is configured; no cookies are used. Use HTTPS for remote browser access.
+    • Exports using Browser Voice or Realtime speech use the server's own speech model and voice for downloadable audio.
     • 400 Bad Request on invalid JSON/unsupported version.
     • 409 Conflict if story already exists.
 
