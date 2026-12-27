@@ -2,8 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage} = require('./openai');
-const {spawn} = require('child_process');
-const {PassThrough} = require('stream');
+const {playlist, audioResponse, runTool, publishMp3} = require('./media');
+const normalizeChapterBody = require('../docs/chapter-body');
 
 const DEFAULT_CHAT_MODEL = 'gpt-5.1';
 const DEFAULT_TEMPERATURE = 1;
@@ -47,10 +47,6 @@ function logError(msg, err) {
     if (Array.isArray(error.errors)) {
         for (const cause of error.errors) console.error((cause && cause.stack) || cause);
     }
-}
-
-function sleep(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
 }
 
 function getLanguageInstruction(languageCode) {
@@ -116,7 +112,6 @@ function pathForStory(baseDir, slug) {
         base: storyDir,
         config: path.join(storyDir, 'config.json'),
         outline: path.join(storyDir, 'outline.json'),
-        feed: path.join(storyDir, 'feed.rss'),
         cover: path.join(storyDir, 'cover.jpg'),
         chaptersDir: chaptersDir,
         audioDir: audioDir,
@@ -150,14 +145,13 @@ async function writeFileAtomic(target, content, encoding) {
     await fs.promises.rename(tmp, target);
 }
 
-const activeLocks = new Set();
-function acquireLock(key) {
-    if (activeLocks.has(key)) return false;
-    activeLocks.add(key);
-    return true;
-}
-function releaseLock(key) {
-    activeLocks.delete(key);
+const jobs = new Map();
+function generateOnce(key, generate) {
+    if (!jobs.has(key)) {
+        const job = Promise.resolve().then(generate).finally(() => jobs.delete(key));
+        jobs.set(key, job);
+    }
+    return jobs.get(key);
 }
 
 function buildOutlineResponse(bodyText) {
@@ -173,14 +167,6 @@ function buildMarkdownResponse(text) {
         statusCode: 200,
         headers: {'Content-Type': 'text/markdown'},
         body: text
-    };
-}
-
-function buildAudioResponse(buffer) {
-    return {
-        statusCode: 200,
-        headers: {'Content-Type': 'audio/mpeg'},
-        body: buffer
     };
 }
 
@@ -240,16 +226,6 @@ function buildPlaylistResponse(text) {
         statusCode: 200,
         headers: {'Content-Type': 'audio/x-mpegurl'},
         body: text
-    };
-}
-
-function buildGenerating(resource, chapter) {
-    const status = {status: 'generating', resource: resource};
-    if (chapter) status.chapter = chapter;
-    return {
-        statusCode: 202,
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(status)
     };
 }
 
@@ -392,7 +368,7 @@ async function generateChapterText(index, outline, storyConfig) {
         const chapterPath = pathForStory(storyConfig.storiesDir || STORIES_DIR, storyConfig.slug).chapterFile(i + 1);
         const exists = await fileExists(chapterPath);
         if (exists) {
-            prior.chapterText = await fs.promises.readFile(chapterPath, 'utf8');
+            prior.chapterText = normalizeChapterBody(await fs.promises.readFile(chapterPath, 'utf8'), prior.title, prior.description);
         }
         priorChapters.push(prior);
     }
@@ -415,25 +391,22 @@ async function generateChapterText(index, outline, storyConfig) {
         maxTokens: storyConfig.maxTokens,
         service_tier: storyConfig.serviceTier
     });
-    return (response || '').trim();
+    return normalizeChapterBody(response || '', chapterInfo.chaptertitle || chapterInfo.title, chapterInfo.chaptershortdescription);
 }
 
 function chapterMarkdown(title, body, shortDescription) {
     var header = '# ' + title;
     if (shortDescription) header += '\n\n' + shortDescription;
-    return header + '\n\n' + body + '\n';
+    return header + '\n\n' + normalizeChapterBody(body, title, shortDescription) + '\n';
 }
 
-function stripLeadingMarkdownTitle(markdown) {
-    const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
-    let idx = 0;
-    while (idx < lines.length && !lines[idx].trim()) idx++;
-    if (idx < lines.length && /^#\s+/.test(lines[idx])) {
-        idx++;
-        while (idx < lines.length && !lines[idx].trim()) idx++;
-        return lines.slice(idx).join('\n');
-    }
-    return lines.join('\n');
+async function readChapter(paths, index, outline, includeTitle = true) {
+    const ch = outline.chapters[index - 1];
+    const title = ch.chaptertitle || ch.title || ('Chapter ' + index);
+    const description = ch.chaptershortdescription || ch.description || '';
+    const raw = await fs.promises.readFile(paths.chapterFile(index), 'utf8');
+    if (includeTitle) return chapterMarkdown(title, raw, description);
+    return (description ? description + '\n\n' : '') + normalizeChapterBody(raw, title, description);
 }
 
 function markdownToXhtmlBody(markdown) {
@@ -442,7 +415,7 @@ function markdownToXhtmlBody(markdown) {
     let para = [];
     function flushPara() {
         if (!para.length) return;
-        blocks.push('<p>' + xmlEscape(para.join(' ').trim()) + '</p>');
+        blocks.push('<p>' + para.join('').trim() + '</p>');
         para = [];
     }
     for (var i = 0; i < lines.length; i++) {
@@ -464,7 +437,7 @@ function markdownToXhtmlBody(markdown) {
             blocks.push('<h2>' + xmlEscape(h2[1].trim()) + '</h2>');
             continue;
         }
-        para.push(trimmed);
+        para.push(xmlEscape(trimmed) + (/  $/.test(line) ? '<br/>' : ' '));
     }
     flushPara();
     return blocks.join('\n');
@@ -485,12 +458,12 @@ function buildFeed(slug, outline, baseUrl, enclosureLengths) {
         const chTitle = chapter.chaptertitle || chapter.title || ('Chapter ' + idx);
         const desc = chapter.chaptershortdescription || chapter.chapterdetails || '';
         const mdLink = base + '/stories/' + slug + '/chapters/' + idx + '.md';
-        const audioLink = base + '/stories/' + slug + '/chapters/' + padded + '.mp3';
+        const audioLink = base + '/stories/' + slug + '/audio/' + padded + '.mp3';
         const length = enclosureLengths && enclosureLengths[i] ? enclosureLengths[i] : 0;
         return [
             '  <item>',
             '    <title>' + xmlEscape(chTitle) + '</title>',
-            '    <description><![CDATA[' + (desc || '') + ']]></description>',
+            '    <description>' + xmlEscape(desc) + '</description>',
             '    <link>' + xmlEscape(audioLink) + '</link>',
             '    <guid isPermaLink="false">' + xmlEscape(slug + '-chapter-' + idx) + '</guid>',
             '    <enclosure url="' + xmlEscape(audioLink) + '" length="' + String(length) + '" type="audio/mpeg" />',
@@ -547,6 +520,14 @@ function chunkTextForTts(text, limit) {
             var sentences = p.split(/(?<=[.!?])\s+/);
             for (var s = 0; s < sentences.length; s++) {
                 var sentence = sentences[s];
+                if (sentence.length > maxLen) {
+                    pushCurrent();
+                    for (const char of sentence) {
+                        if (current.length + char.length > maxLen) pushCurrent();
+                        current += char;
+                    }
+                    continue;
+                }
                 if ((current + ' ' + sentence).trim().length > maxLen) {
                     pushCurrent();
                     current = sentence;
@@ -584,17 +565,12 @@ async function ensureDir(dir) {
 }
 
 async function ensureOutline(slug, paths, storyConfig) {
-    const hasOutline = await fileExists(paths.outline);
-    if (hasOutline) {
-        const content = await fs.promises.readFile(paths.outline, 'utf8');
-        return {status: 'ready', outline: JSON.parse(content), content: content};
-    }
-
-    const key = 'outline:' + slug;
-    const locked = acquireLock(key);
-    if (!locked) return {status: 'pending'};
-
-    try {
+    return generateOnce('outline:' + slug, async () => {
+        const hasOutline = await fileExists(paths.outline);
+        if (hasOutline) {
+            const content = await fs.promises.readFile(paths.outline, 'utf8');
+            return {status: 'ready', outline: JSON.parse(content), content: content};
+        }
         await ensureDir(paths.base);
         logInfo('Generating outline for story ' + slug);
         const generated = await generateOutline(storyConfig);
@@ -607,160 +583,46 @@ async function ensureOutline(slug, paths, storyConfig) {
         });
         logInfo('Finished outline for story ' + slug);
         return {status: 'ready', outline: generated, content: body};
-    } catch (e) {
-        logError('Failed generating outline for story ' + slug, e);
-        throw e;
-    } finally {
-        releaseLock(key);
-    }
+    });
 }
 
 async function ensureChapter(index, slug, paths, outline, storyConfig) {
     const file = paths.chapterFile(index);
-    const exists = await fileExists(file);
-    if (exists) return {status: 'ready'};
-
-    await ensureDir(paths.chaptersDir);
-    const key = 'chapter:' + slug + ':' + index;
-    let locked = acquireLock(key);
-    if (!locked) {
-        // wait for in-flight chapter generation to finish
-        while (!locked) {
-            const fileNow = await fileExists(file);
-            if (fileNow) return {status: 'ready'};
-            await sleep(200);
-            locked = acquireLock(key);
-        }
-    }
-
-    try {
-        // another request may have finished this chapter while we waited for the lock
+    return generateOnce('chapter:' + slug + ':' + index, async () => {
+        await ensureDir(paths.chaptersDir);
         if (await fileExists(file)) return {status: 'ready'};
         logInfo('Generating chapter ' + index + ' for story ' + slug);
         const text = await generateChapterText(index, outline, storyConfig);
-        const title = outline.chapters[index - 1].chaptertitle || ('Chapter ' + index);
+        const title = outline.chapters[index - 1].chaptertitle || outline.chapters[index - 1].title || ('Chapter ' + index);
         const md = chapterMarkdown(title, text, outline.chapters[index - 1].chaptershortdescription);
         await writeFileAtomic(file, md, 'utf8');
         logInfo('Finished chapter ' + index + ' for story ' + slug);
         return {status: 'ready'};
-    } catch (e) {
-        logError('Failed generating chapter ' + index + ' for story ' + slug, e);
-        throw e;
-    } finally {
-        releaseLock(key);
-    }
+    });
 }
 
 async function ensureChaptersThrough(n, slug, paths, outline, storyConfig) {
-    for (var i = 1; i <= n; i++) {
-        const status = await ensureChapter(i, slug, paths, outline, storyConfig);
-        if (status.status === 'pending') return status;
-    }
-    return {status: 'ready'};
+    for (let i = 1; i <= n; i++) await ensureChapter(i, slug, paths, outline, storyConfig);
 }
 
-async function ensureAudio(index, slug, paths, storyConfig) {
-    const audioFile = paths.audioFile(index);
-    const exists = await fileExists(audioFile);
-    if (exists) return {status: 'ready', buffer: await fs.promises.readFile(audioFile)};
-
-    await ensureDir(paths.audioDir);
-    const key = 'audio:' + slug + ':' + index;
-    let locked = acquireLock(key);
-    if (!locked) {
-        // wait for in-flight audio generation to complete
-        while (!locked) {
-            const existsNow = await fileExists(audioFile);
-            if (existsNow) return {status: 'ready', buffer: await fs.promises.readFile(audioFile)};
-            await sleep(200);
-            locked = acquireLock(key);
-        }
-    }
-
-    try {
-        if (await fileExists(audioFile)) return {status: 'ready', buffer: await fs.promises.readFile(audioFile)};
+async function ensureAudio(index, slug, paths, outline, config) {
+    const file = paths.audioFile(index);
+    return generateOnce('audio:' + slug + ':' + index, async () => {
+        if (await fileExists(file)) return;
         await ensureDir(paths.audioDir);
-        const coverRes = await ensureCover(slug, paths, storyConfig).catch(function () { return {status: 'error'}; });
-        if (coverRes && coverRes.path) storyConfig.coverPath = coverRes.path;
-        logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-        const chapterText = await fs.promises.readFile(paths.chapterFile(index), 'utf8');
-        const parts = chunkTextForTts(chapterText, 4000);
+        // Detect missing tooling before incurring generation charges.
+        await runTool('ffmpeg', ['-version'], paths.audioDir);
+        if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
+        const cover = await ensureCover(slug, paths, config, outline).catch(() => null);
+        const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
         const buffers = [];
-        for (var i = 0; i < parts.length; i++) {
-            const buf = await textToSpeech(parts[i], {model: storyConfig.ttsModel, voice: storyConfig.voice, instructions: storyConfig.ttsInstructions});
-            buffers.push(buf);
+        logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
+        for (const part of chunkTextForTts(chapter, 4000)) {
+            buffers.push(await textToSpeech(part, {model: config.ttsModel, voice: config.voice, instructions: config.ttsInstructions}));
         }
-        const merged = Buffer.concat(buffers);
-        await writeFileAtomic(audioFile, merged);
-        await tagMp3(audioFile, index, storyConfig.title, storyConfig.author, storyConfig.coverPath);
+        await publishMp3(file, buffers, index, config, cover && cover.path);
         logInfo('Finished audio for chapter ' + index + ' of story ' + slug);
-        return {status: 'ready', buffer: merged};
-    } catch (e) {
-        logError('Failed generating audio for chapter ' + index + ' of story ' + slug, e);
-        throw e;
-    } finally {
-        releaseLock(key);
-    }
-}
-
-async function ensureFeed(slug, paths, outline, baseUrl) {
-    const exists = await fileExists(paths.feed);
-    if (exists) {
-        const text = await fs.promises.readFile(paths.feed, 'utf8');
-        return {status: 'ready', text: text};
-    }
-
-    const key = 'feed:' + slug;
-    const locked = acquireLock(key);
-    if (!locked) return {status: 'pending'};
-
-    try {
-        logInfo('Generating feed for story ' + slug);
-        const enclosureLengths = await collectEnclosureLengths(outline, paths);
-        const feed = buildFeed(slug, outline, baseUrl, enclosureLengths);
-        await writeFileAtomic(paths.feed, feed, 'utf8');
-        logInfo('Finished feed for story ' + slug);
-        return {status: 'ready', text: feed};
-    } catch (e) {
-        logError('Failed generating feed for story ' + slug, e);
-        throw e;
-    } finally {
-        releaseLock(key);
-    }
-}
-
-async function ensurePlaylist(slug, paths, outline) {
-    const file = paths.playlistFile;
-    const exists = await fileExists(file);
-    if (exists) {
-        const text = await fs.promises.readFile(file, 'utf8');
-        return {status: 'ready', text: text};
-    }
-
-    const key = 'playlist:' + slug;
-    const locked = acquireLock(key);
-    if (!locked) return {status: 'pending'};
-
-    try {
-        await ensureDir(paths.audioDir);
-        const lines = ['#EXTM3U'];
-        if (outline && outline.chapters) {
-            for (var i = 0; i < outline.chapters.length; i++) {
-                var idx = i + 1;
-                var chapter = outline.chapters[i];
-                var title = chapter.chaptertitle || chapter.title || ('Chapter ' + idx);
-                lines.push('#EXTINF:-1,' + title);
-                lines.push(String(idx).padStart(3, '0') + '.mp3');
-            }
-        }
-        const text = lines.join('\n') + '\n';
-        await writeFileAtomic(file, text, 'utf8');
-        return {status: 'ready', text: text};
-    } catch (e) {
-        throw e;
-    } finally {
-        releaseLock(key);
-    }
+    });
 }
 
 function backgroundGenerateChapter(index, slug, paths, outline, storyConfig) {
@@ -775,12 +637,7 @@ function backgroundGenerateChapter(index, slug, paths, outline, storyConfig) {
 function backgroundGenerateAudio(index, slug, paths, outline, storyConfig) {
     if (!outline || !outline.chapters || index > outline.chapters.length) return;
     setImmediate(function () {
-        ensureChaptersThrough(index, slug, paths, outline, storyConfig)
-            .then(function (status) {
-                if (status.status === 'ready') {
-                    return ensureAudio(index, slug, paths, storyConfig);
-                }
-            })
+        ensureAudio(index, slug, paths, outline, storyConfig)
             .catch(function (e) {
                 console.error('Background audio generation failed for', slug, index, e);
             });
@@ -797,7 +654,6 @@ async function serveOutline(slug, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     return buildOutlineResponse(outlineResult.content);
 }
 
@@ -811,21 +667,20 @@ async function serveChapterMarkdown(slug, chapterIndex, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     const outline = outlineResult.outline;
     if (!outline.chapters || outline.chapters.length < chapterIndex) return buildMissing();
 
-    const chaptersStatus = await ensureChaptersThrough(chapterIndex, slug, paths, outline, storyConfig);
-    if (chaptersStatus.status === 'pending') return buildGenerating('chapter', chapterIndex);
-
-    const text = await fs.promises.readFile(paths.chapterFile(chapterIndex), 'utf8');
+    if (!await fileExists(paths.chapterFile(chapterIndex))) {
+        await ensureChaptersThrough(chapterIndex, slug, paths, outline, storyConfig);
+    }
+    const text = await readChapter(paths, chapterIndex, outline);
     if (chapterIndex < outline.chapters.length) {
         backgroundGenerateChapter(chapterIndex + 1, slug, paths, outline, storyConfig);
     }
     return buildMarkdownResponse(text);
 }
 
-async function serveChapterAudio(slug, chapterIndex, serverConfig) {
+async function serveChapterAudio(slug, chapterIndex, serverConfig, method, range, response) {
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
     const paths = pathForStory(baseDir, slug);
     const storyConfRaw = await loadStoryConfig(paths);
@@ -835,98 +690,42 @@ async function serveChapterAudio(slug, chapterIndex, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     const outline = outlineResult.outline;
     if (!outline.chapters || outline.chapters.length < chapterIndex) return buildMissing();
 
-    let chaptersStatus = await ensureChaptersThrough(chapterIndex, slug, paths, outline, storyConfig);
-    while (chaptersStatus.status === 'pending') {
-        await sleep(200);
-        chaptersStatus = await ensureChaptersThrough(chapterIndex, slug, paths, outline, storyConfig);
+    // Media probes should not synthesize a chapter just to learn its length.
+    if (method === 'HEAD' && !await fileExists(paths.audioFile(chapterIndex))) {
+        return {statusCode: 200, headers: {'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes'}};
     }
-
-    let audioStatus = await ensureAudio(chapterIndex, slug, paths, storyConfig);
-    while (audioStatus.status === 'pending') {
-        await sleep(200);
-        audioStatus = await ensureAudio(chapterIndex, slug, paths, storyConfig);
-    }
-    if (chapterIndex < outline.chapters.length) {
+    await ensureAudio(chapterIndex, slug, paths, outline, storyConfig);
+    if (response && (response.destroyed || response.writableEnded)) return;
+    if (method === 'GET' && !range && chapterIndex < outline.chapters.length) {
         backgroundGenerateAudio(chapterIndex + 1, slug, paths, outline, storyConfig);
     }
-    return buildAudioResponse(audioStatus.buffer);
+    return audioResponse(paths.audioFile(chapterIndex), method, range);
 }
 
 async function ensureZip(slug, paths, outline, storyConfig) {
-    const key = 'zip:' + slug;
-    let locked = acquireLock(key);
-    while (!locked) {
-        await sleep(200);
-        locked = acquireLock(key);
-    }
-
-    try {
+    return generateOnce('zip:' + slug, async () => {
+        if (await fileExists(paths.zipFile)) return paths.zipFile;
         await ensureDir(paths.audioDir);
-        // ensure all chapters and audio
-        const total = outline && outline.chapters ? outline.chapters.length : 0;
-        logInfo('Preparing zip for story ' + slug + ' (' + total + ' chapters)');
-        for (var i = 1; i <= total; i++) {
-            await ensureChaptersThrough(i, slug, paths, outline, storyConfig);
-            await ensureAudio(i, slug, paths, storyConfig);
+        await runTool('zip', ['-v'], paths.audioDir);
+        const names = [];
+        for (let i = 1; i <= outline.chapters.length; i++) {
+            await ensureAudio(i, slug, paths, outline, storyConfig);
+            names.push(path.basename(paths.audioFile(i)));
         }
-
-        let playlistStatus = await ensurePlaylist(slug, paths, outline);
-        while (playlistStatus.status === 'pending') {
-            await sleep(200);
-            playlistStatus = await ensurePlaylist(slug, paths, outline);
+        await writeFileAtomic(paths.playlistFile, playlist(outline), 'utf8');
+        names.push(path.basename(paths.playlistFile));
+        const tmp = paths.zipFile + '.tmp.zip';
+        try {
+            await fs.promises.rm(tmp, {force: true});
+            await runTool('zip', ['-q', '-0', tmp, ...names], paths.audioDir);
+            await fs.promises.rename(tmp, paths.zipFile);
+            return paths.zipFile;
+        } finally {
+            await fs.promises.rm(tmp, {force: true});
         }
-
-        const filesToZip = [];
-        for (var j = 1; j <= total; j++) {
-            filesToZip.push(paths.audioFile(j));
-        }
-        filesToZip.push(paths.playlistFile);
-        const passthrough = new PassThrough();
-        const args = ['-j', '-', ...filesToZip];
-        const proc = spawn('zip', args);
-        let stderr = '';
-
-        proc.stdout.pipe(passthrough);
-        proc.stderr.on('data', function (data) { stderr += data.toString(); });
-        proc.on('error', function (err) {
-            passthrough.destroy(err);
-            releaseLock(key);
-        });
-        proc.on('close', function (code) {
-            if (code !== 0) {
-                const msg = stderr ? (' :: ' + stderr.trim()) : '';
-                passthrough.destroy(new Error('zip exited with code ' + code + msg));
-            }
-            logInfo('Finished zip for story ' + slug);
-            releaseLock(key);
-        });
-
-        return {status: 'ready', stream: passthrough};
-    } catch (e) {
-        logError('Failed creating zip for story ' + slug, e);
-        releaseLock(key);
-        throw e;
-    }
-}
-
-function runZip(args, cwd) {
-    return new Promise(function (resolve, reject) {
-        const proc = spawn('zip', args, cwd ? {cwd: cwd} : undefined);
-        let stderr = '';
-        proc.stderr.on('data', function (data) { stderr += data.toString(); });
-        proc.on('error', reject);
-        proc.on('close', function (code) {
-            if (code !== 0) {
-                const msg = stderr ? (' :: ' + stderr.trim()) : '';
-                reject(new Error('zip exited with code ' + code + msg));
-                return;
-            }
-            resolve();
-        });
     });
 }
 
@@ -1053,102 +852,94 @@ function buildEpubOpf(identifier, outline, storyConfig, coverFormat) {
 }
 
 async function ensureEpub(slug, paths, outline, storyConfig) {
-    const key = 'epub:' + slug;
-    let locked = acquireLock(key);
-    while (!locked) {
-        await sleep(200);
-        locked = acquireLock(key);
+    return generateOnce('epub:' + slug, async () => {
+        if (await fileExists(paths.epubFile)) return paths.epubFile;
+        try {
+            await buildEpub(slug, paths, outline, storyConfig);
+            return paths.epubFile;
+        } finally {
+            await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
+        }
+    });
+}
+
+async function buildEpub(slug, paths, outline, storyConfig) {
+    await ensureDir(paths.base);
+    await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
+    await ensureDir(paths.epubDir);
+    await runTool('zip', ['-v'], paths.epubDir);
+
+    const metaInfDir = path.join(paths.epubDir, 'META-INF');
+    const oebpsDir = path.join(paths.epubDir, 'OEBPS');
+    const chaptersDir = path.join(oebpsDir, 'chapters');
+    const imagesDir = path.join(oebpsDir, 'images');
+    await ensureDir(metaInfDir);
+    await ensureDir(oebpsDir);
+    await ensureDir(chaptersDir);
+    await ensureDir(imagesDir);
+
+    const total = outline && outline.chapters ? outline.chapters.length : 0;
+    logInfo('Preparing epub for story ' + slug + ' (' + total + ' chapters)');
+    await ensureChaptersThrough(total, slug, paths, outline, storyConfig);
+    const coverRes = await ensureCover(slug, paths, storyConfig, outline);
+    const hasCover = coverRes && coverRes.path;
+
+    await fs.promises.writeFile(path.join(paths.epubDir, 'mimetype'), 'application/epub+zip');
+    const containerXml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">',
+        '  <rootfiles>',
+        '    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml" />',
+        '  </rootfiles>',
+        '</container>',
+        ''
+    ].join('\n');
+    await fs.promises.writeFile(path.join(metaInfDir, 'container.xml'), containerXml);
+
+    const css = [
+        'body { font-family: "Georgia", serif; line-height: 1.6; margin: 5%; }',
+        'h1, h2 { font-family: "Georgia", serif; }',
+        'h1 { font-size: 1.6em; margin-top: 0.6em; }',
+        'h2 { font-size: 1.3em; margin-top: 1em; }',
+        'p { margin: 0 0 1em 0; }'
+    ].join('\n');
+    await fs.promises.writeFile(path.join(oebpsDir, 'styles.css'), css);
+
+    const identifier = 'story:' + slug;
+    for (var j = 0; j < total; j++) {
+        const idx = j + 1;
+        const padded = String(idx).padStart(3, '0');
+        const chapterInfo = outline.chapters[j] || {};
+        const chapterTitle = chapterInfo.chaptertitle || chapterInfo.title || ('Chapter ' + idx);
+    const cleaned = await readChapter(paths, idx, outline, false);
+        const body = [
+            '<h1>' + xmlEscape('Chapter ' + idx + ': ' + chapterTitle) + '</h1>',
+            markdownToXhtmlBody(cleaned)
+        ].join('\n');
+        const xhtml = buildEpubXhtml(chapterTitle, storyConfig.language, body);
+        await fs.promises.writeFile(path.join(chaptersDir, 'chapter-' + padded + '.xhtml'), xhtml);
     }
 
-    try {
-        await ensureDir(paths.base);
-        await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
-        await ensureDir(paths.epubDir);
+    const navXhtml = buildEpubNav(outline);
+    await fs.promises.writeFile(path.join(oebpsDir, 'nav.xhtml'), navXhtml);
+    const tocNcx = buildEpubNcx(identifier, outline);
+    await fs.promises.writeFile(path.join(oebpsDir, 'toc.ncx'), tocNcx);
+    const coverData = hasCover ? await fs.promises.readFile(coverRes.path) : null;
+    const coverFormat = coverData && (isPng(coverData)
+        ? {name: 'cover.png', mime: 'image/png'}
+        : {name: 'cover.jpg', mime: 'image/jpeg'});
+    const opf = buildEpubOpf(identifier, outline, storyConfig, coverFormat);
+    await fs.promises.writeFile(path.join(oebpsDir, 'content.opf'), opf);
 
-        const metaInfDir = path.join(paths.epubDir, 'META-INF');
-        const oebpsDir = path.join(paths.epubDir, 'OEBPS');
-        const chaptersDir = path.join(oebpsDir, 'chapters');
-        const imagesDir = path.join(oebpsDir, 'images');
-        await ensureDir(metaInfDir);
-        await ensureDir(oebpsDir);
-        await ensureDir(chaptersDir);
-        await ensureDir(imagesDir);
-
-        const total = outline && outline.chapters ? outline.chapters.length : 0;
-        logInfo('Preparing epub for story ' + slug + ' (' + total + ' chapters)');
-        for (var i = 1; i <= total; i++) {
-            await ensureChaptersThrough(i, slug, paths, outline, storyConfig);
-        }
-
-        let coverRes = await ensureCover(slug, paths, storyConfig, outline);
-        while (coverRes.status === 'pending') {
-            await sleep(200);
-            coverRes = await ensureCover(slug, paths, storyConfig, outline);
-        }
-        const hasCover = coverRes && coverRes.path;
-
-        await fs.promises.writeFile(path.join(paths.epubDir, 'mimetype'), 'application/epub+zip');
-        const containerXml = [
-            '<?xml version="1.0" encoding="UTF-8"?>',
-            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">',
-            '  <rootfiles>',
-            '    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml" />',
-            '  </rootfiles>',
-            '</container>',
-            ''
-        ].join('\n');
-        await fs.promises.writeFile(path.join(metaInfDir, 'container.xml'), containerXml);
-
-        const css = [
-            'body { font-family: "Georgia", serif; line-height: 1.6; margin: 5%; }',
-            'h1, h2 { font-family: "Georgia", serif; }',
-            'h1 { font-size: 1.6em; margin-top: 0.6em; }',
-            'h2 { font-size: 1.3em; margin-top: 1em; }',
-            'p { margin: 0 0 1em 0; }'
-        ].join('\n');
-        await fs.promises.writeFile(path.join(oebpsDir, 'styles.css'), css);
-
-        const identifier = 'story:' + slug;
-        for (var j = 0; j < total; j++) {
-            const idx = j + 1;
-            const padded = String(idx).padStart(3, '0');
-            const chapterInfo = outline.chapters[j] || {};
-            const chapterTitle = chapterInfo.chaptertitle || chapterInfo.title || ('Chapter ' + idx);
-            const md = await fs.promises.readFile(paths.chapterFile(idx), 'utf8');
-            const cleaned = stripLeadingMarkdownTitle(md);
-            const body = [
-                '<h1>' + xmlEscape('Chapter ' + idx + ': ' + chapterTitle) + '</h1>',
-                markdownToXhtmlBody(cleaned)
-            ].join('\n');
-            const xhtml = buildEpubXhtml(chapterTitle, storyConfig.language, body);
-            await fs.promises.writeFile(path.join(chaptersDir, 'chapter-' + padded + '.xhtml'), xhtml);
-        }
-
-        const navXhtml = buildEpubNav(outline);
-        await fs.promises.writeFile(path.join(oebpsDir, 'nav.xhtml'), navXhtml);
-        const tocNcx = buildEpubNcx(identifier, outline);
-        await fs.promises.writeFile(path.join(oebpsDir, 'toc.ncx'), tocNcx);
-        const coverData = hasCover ? await fs.promises.readFile(coverRes.path) : null;
-        const coverFormat = coverData && (isPng(coverData)
-            ? {name: 'cover.png', mime: 'image/png'}
-            : {name: 'cover.jpg', mime: 'image/jpeg'});
-        const opf = buildEpubOpf(identifier, outline, storyConfig, coverFormat);
-        await fs.promises.writeFile(path.join(oebpsDir, 'content.opf'), opf);
-
-        if (hasCover) {
-            await fs.promises.writeFile(path.join(imagesDir, coverFormat.name), coverData);
-        }
-
-        await runZip(['-X0', paths.epubFile, 'mimetype'], paths.epubDir);
-        await runZip(['-X9', '-r', paths.epubFile, 'META-INF', 'OEBPS'], paths.epubDir);
-        logInfo('Finished epub for story ' + slug);
-        return {status: 'ready', path: paths.epubFile};
-    } catch (e) {
-        logError('Failed creating epub for story ' + slug, e);
-        throw e;
-    } finally {
-        releaseLock(key);
+    if (hasCover) {
+        await fs.promises.writeFile(path.join(imagesDir, coverFormat.name), coverData);
     }
+
+    const tmp = path.join(paths.epubDir, 'book.epub');
+    await runTool('zip', ['-q', '-X0', tmp, 'mimetype'], paths.epubDir);
+    await runTool('zip', ['-q', '-X9', '-r', tmp, 'META-INF', 'OEBPS'], paths.epubDir);
+    await fs.promises.rename(tmp, paths.epubFile);
+    logInfo('Finished epub for story ' + slug);
 }
 
 async function ensureCover(slug, paths, storyConfig, outline) {
@@ -1156,9 +947,7 @@ async function ensureCover(slug, paths, storyConfig, outline) {
     if (exists) return {status: 'ready', path: paths.cover};
     const started = Date.now();
     const key = 'cover:' + slug;
-    const locked = acquireLock(key);
-    if (!locked) return {status: 'pending'};
-    try {
+    return generateOnce(key, async () => {
         if (await fileExists(paths.cover)) return {status: 'ready', path: paths.cover};
         await ensureDir(paths.base);
         if (!outline) {
@@ -1178,25 +967,9 @@ async function ensureCover(slug, paths, storyConfig, outline) {
         await writeFileAtomic(paths.cover, img);
         logInfo('Finished cover for story ' + slug);
         return {status: 'ready', path: paths.cover};
-    } catch (e) {
+    }).catch(e => {
         logError('Failed generating cover for story ' + slug + ' after ' + (Date.now() - started) + ' ms', e);
         throw e;
-    } finally {
-        releaseLock(key);
-    }
-}
-
-function tagMp3(filePath, chapterIndex, bookTitle, author, coverPath) {
-    const title = bookTitle ? bookTitle + ' - Chapter ' + chapterIndex : 'Chapter ' + chapterIndex;
-    const args = ['-t', title];
-    if (bookTitle) args.push('-A', bookTitle);
-    if (author) args.push('-a', author);
-    if (coverPath) args.push('-j', coverPath);
-    args.push(filePath);
-    return new Promise(function (resolve) {
-        const proc = spawn('id3v2', args);
-        proc.on('exit', function () { resolve(); });
-        proc.on('error', function () { resolve(); });
     });
 }
 
@@ -1210,11 +983,9 @@ async function serveZip(slug, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     const outline = outlineResult.outline;
-    const zipStatus = await ensureZip(slug, paths, outline, storyConfig);
-    if (zipStatus.status === 'pending') return buildGenerating('zip');
-    return buildZipResponse(zipStatus.stream);
+    const file = await ensureZip(slug, paths, outline, storyConfig);
+    return buildZipResponse(fs.createReadStream(file));
 }
 
 async function serveEpub(slug, serverConfig) {
@@ -1227,11 +998,9 @@ async function serveEpub(slug, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     const outline = outlineResult.outline;
-    const epubStatus = await ensureEpub(slug, paths, outline, storyConfig);
-    if (epubStatus.status === 'pending') return buildGenerating('epub');
-    return buildEpubResponse(fs.createReadStream(epubStatus.path));
+    const file = await ensureEpub(slug, paths, outline, storyConfig);
+    return buildEpubResponse(fs.createReadStream(file));
 }
 
 async function serveCoverImage(slug, serverConfig) {
@@ -1242,8 +1011,7 @@ async function serveCoverImage(slug, serverConfig) {
     const storyConfig = normalizeStoryConfig(storyConfRaw, serverConfig);
     storyConfig.slug = slug;
     storyConfig.storiesDir = baseDir;
-    const coverRes = await ensureCover(slug, paths, storyConfig);
-    if (coverRes.status === 'pending') return buildGenerating('cover');
+    await ensureCover(slug, paths, storyConfig);
     const buf = await fs.promises.readFile(paths.cover);
     return buildImageResponse(buf);
 }
@@ -1258,11 +1026,9 @@ async function serveFeed(slug, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     const outline = outlineResult.outline;
-    const feedStatus = await ensureFeed(slug, paths, outline, serverConfig.baseUrl || '');
-    if (feedStatus.status === 'pending') return buildGenerating('feed');
-    return buildFeedResponse(feedStatus.text);
+    const lengths = await collectEnclosureLengths(outline, paths);
+    return buildFeedResponse(buildFeed(slug, {...outline, language: outline.language || storyConfig.language}, serverConfig.baseUrl, lengths));
 }
 
 async function servePlaylist(slug, serverConfig) {
@@ -1275,11 +1041,9 @@ async function servePlaylist(slug, serverConfig) {
     storyConfig.storiesDir = baseDir;
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    if (outlineResult.status === 'pending') return buildGenerating('outline');
     const outline = outlineResult.outline;
-    const playlistStatus = await ensurePlaylist(slug, paths, outline);
-    if (playlistStatus.status === 'pending') return buildGenerating('playlist');
-    return buildPlaylistResponse(playlistStatus.text);
+    const prefix = serverConfig.baseUrl.replace(/\/+$/, '') + '/stories/' + slug + '/audio/';
+    return buildPlaylistResponse(playlist(outline, prefix));
 }
 
 function buildIndexHtml(slug, config, outline, hasCover, baseUrl, nonce) {
@@ -1298,7 +1062,7 @@ function buildIndexHtml(slug, config, outline, hasCover, baseUrl, nonce) {
             var desc = chapter.chaptershortdescription || chapter.chapterdetails || '';
             var mdLink = '/stories/' + slug + '/chapters/' + idx + '.md';
             var htmlLink = '/stories/' + slug + '/chapters/' + idx + '.html';
-            var audioLink = '/stories/' + slug + '/chapters/' + padded + '.mp3';
+            var audioLink = '/stories/' + slug + '/audio/' + padded + '.mp3';
             items += '<div class="p-3 mb-3 rounded shadow-sm" style="background-color:#f5f7fb;">' +
                 '<div class="d-flex justify-content-between align-items-center mb-2">' +
                 '<div><span class="badge bg-info text-dark me-2">Chapter ' + idx + '</span><strong>' + xmlEscape(title) + '</strong></div>' +
@@ -1469,7 +1233,7 @@ async function listStories(baseDir) {
 
     for (var i = 0; i < dirEntries.length; i++) {
         const entry = dirEntries[i];
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
         const slug = entry.name;
         const p = pathForStory(baseDir, slug);
         const hasConfig = await fileExists(p.config);
@@ -1537,9 +1301,11 @@ async function serveStoryIndex(slug, serverConfig) {
     const storyConfRaw = await loadStoryConfig(paths);
     if (!storyConfRaw) return buildMissing();
     const storyConfig = normalizeStoryConfig(storyConfRaw, serverConfig);
-    const coverRes = await ensureCover(slug, paths, storyConfig).catch(function () { return null; });
-    const coverReady = coverRes && coverRes.status === 'ready';
     const outline = await loadOutline(paths);
+    let coverReady = await fileExists(paths.cover);
+    if (!coverReady && outline) {
+        coverReady = !!(await ensureCover(slug, paths, storyConfig, outline).catch(() => null));
+    }
     const nonce = randomBytes(18).toString('base64');
     const html = buildIndexHtml(slug, storyConfig, outline, coverReady, serverConfig.baseUrl, nonce);
     return buildHtmlResponse(html, nonce);
@@ -1567,14 +1333,28 @@ async function serveStoryList(serverConfig) {
 async function importStoryFromExport(slug, payload, serverConfig) {
     if (!payload || typeof payload !== 'object') return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid payload'};
     if (payload.version !== 1) return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Unsupported version'};
-
+    const state = payload.storyState;
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(slug) ||
+        (payload.settings != null && (typeof payload.settings !== 'object' || Array.isArray(payload.settings)))) {
+        return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid story ID or settings'};
+    }
+    const validText = value => value == null || typeof value === 'string';
+    if (!state || !Array.isArray(state.outline) || !state.outline.length ||
+        ![state.storyTitle, state.storySubtitle, state.storyDescription].every(validText) ||
+        (state.storyCharacters != null && (!Array.isArray(state.storyCharacters) ||
+            !state.storyCharacters.every(ch => ch && validText(ch.name) && validText(ch.description)))) ||
+        !state.outline.every(ch => ch && typeof ch.title === 'string' && ch.title.trim() &&
+            [ch.chapterText, ch.description, ch.details].every(validText))) {
+        return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid story or chapter data'};
+    }
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
-    const paths = pathForStory(baseDir, slug);
-    const configExists = await fileExists(paths.config);
-    if (configExists) return buildConflict('Story already exists');
-
+    const target = pathForStory(baseDir, slug).base;
     const settings = payload.settings || {};
-    const state = payload.storyState || {};
+    const fields = ['storyTitle', 'language', 'storyPrompt', 'chapterModel', 'model', 'outlineSystemPrompt',
+        'chapterSystemPrompt', 'openaiTTSModel', 'openaiVoice', 'openaiInstructions'];
+    if (!fields.every(key => validText(settings[key]))) {
+        return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid story settings'};
+    }
 
     const outline = {
         title: state.storyTitle || settings.storyTitle || slug,
@@ -1586,7 +1366,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
                 chaptertitle: ch.title || ('Chapter ' + (idx + 1)),
                 chaptershortdescription: ch.description || '',
                 chapterdetails: ch.details || '',
-                chapterText: ch.chapterText || null
+                chapterText: ch.chapterText ? normalizeChapterBody(ch.chapterText, ch.title, ch.description) : null
             };
         })
     };
@@ -1608,27 +1388,37 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         ttsInstructions: settings.openaiInstructions || ''
     };
 
-    try {
-        await ensureDir(paths.base);
-        await ensureDir(paths.chaptersDir);
-        await writeFileAtomic(paths.config, JSON.stringify(config, null, 2), 'utf8');
-        await writeFileAtomic(paths.outline, JSON.stringify(outline, null, 2), 'utf8');
+    // A competing import must receive 409, never share the first caller's 201.
+    const key = 'import:' + slug;
+    if (jobs.has(key)) return buildConflict('Import in progress');
+    return generateOnce(key, async () => {
+        await ensureDir(baseDir);
+        if (await fileExists(target)) return buildConflict('Story already exists');
+        const temp = await fs.promises.mkdtemp(path.join(baseDir, '.import-'));
+        const paths = pathForStory(baseDir, path.basename(temp));
+        try {
+            await ensureDir(paths.chaptersDir);
+            await writeFileAtomic(paths.config, JSON.stringify(config, null, 2), 'utf8');
+            await writeFileAtomic(paths.outline, JSON.stringify(outline, null, 2), 'utf8');
 
-        // write any provided chapter texts to markdown files
-        for (var i = 0; i < outline.chapters.length; i++) {
-            const chapterText = outline.chapters[i].chapterText;
-            if (chapterText) {
-                const title = outline.chapters[i].chaptertitle || ('Chapter ' + (i + 1));
-                const md = chapterMarkdown(title, chapterText, outline.chapters[i].chaptershortdescription);
-                await writeFileAtomic(paths.chapterFile(i + 1), md, 'utf8');
+            // write any provided chapter texts to markdown files
+            for (var i = 0; i < outline.chapters.length; i++) {
+                const chapterText = outline.chapters[i].chapterText;
+                if (chapterText) {
+                    const title = outline.chapters[i].chaptertitle || ('Chapter ' + (i + 1));
+                    const md = chapterMarkdown(title, chapterText, outline.chapters[i].chaptershortdescription);
+                    await writeFileAtomic(paths.chapterFile(i + 1), md, 'utf8');
+                }
             }
+            await fs.promises.rename(temp, target);
+            logInfo('Imported story ' + slug);
+            return buildCreated({status: 'created', slug});
+        } catch (error) {
+            await fs.promises.rm(temp, {recursive: true, force: true});
+            if (['EEXIST', 'ENOTEMPTY'].includes(error.code)) return buildConflict('Story already exists');
+            throw error;
         }
-        logInfo('Imported story ' + slug + ' via export payload');
-        return buildCreated({status: 'created', slug: slug});
-    } catch (e) {
-        logError('Failed importing story ' + slug, e);
-        return {statusCode: 500, headers: {'Content-Type': 'text/plain'}, body: 'Failed to import story'};
-    }
+    });
 }
 
 module.exports = {

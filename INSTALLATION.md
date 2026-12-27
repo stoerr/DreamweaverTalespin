@@ -9,7 +9,8 @@ Both end with the same run steps (see [Run the server](#run-the-server)).
 
 ## Requirements
 
-- **Node.js 12 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
+- **Node.js 22 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
+- Install **FFmpeg** for MP3 generation and **zip** for archives and EPUBs. Both must be on the server's PATH. On macOS use `brew install ffmpeg` and the system `zip`.
 - **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
 - For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
 - For option B only: **curl** and a GitHub token with the `read:packages` scope.
@@ -141,3 +142,16 @@ Alternatively, stories exported from the browser app ("Export Story Data") can b
 - **`Missing OPENAI_API_KEY environment variable`** in the log: export `OPENAI_API_KEY` in the shell before `start.sh`, then restart with `stop.sh` and `start.sh`.
 - **Import fails with 401 Unauthorized:** the `importToken` in `server.conf` does not match the one the server uses. Restart the server after changing `server.conf`.
 - **Port already in use:** change `port` and `baseUrl` in `server.conf`.
+
+## Media downloads
+
+Set `baseUrl` to the address reachable by your player. The fallback is http://localhost:<port>.
+The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` and the RSS feed link to
+`/stories/<slug>/audio/001.mp3`. The ZIP includes a separate relative playlist.
+The old chapters/*.mp3 URLs are retired.
+
+Existing chapter Markdown is normalized on read. Cached MP3s, ZIPs and EPUBs are reused.
+To regenerate an affected download, move it and dependent archives aside while the server is stopped.
+Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
+
+Offline regression suite from a source checkout: `node --test testserver/media.test.js`.

@@ -3,6 +3,10 @@ const path = require('path');
 const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
+    if (res.destroyed || res.writableEnded) {
+        if (result && result.bodyStream) result.bodyStream.on('error', err => logError('Download failed', err)).destroy();
+        return;
+    }
     res.statusCode = result.statusCode;
     if (result.headers) {
         Object.keys(result.headers).forEach(function (key) {
@@ -11,14 +15,18 @@ function sendResponse(res, result) {
     }
     if (result.bodyStream) {
         result.bodyStream.on('error', function (err) {
+            logError('Download failed', err);
             if (res.headersSent) {
                 res.destroy(err);
             } else {
                 res.statusCode = 500;
+                res.removeHeader('Content-Length');
+                res.removeHeader('Content-Range');
                 res.setHeader('Content-Type', 'text/plain');
                 res.end('Internal server error');
             }
         });
+        res.once('close', () => result.bodyStream.destroy());
         result.bodyStream.pipe(res);
         return;
     }
@@ -34,13 +42,13 @@ async function readRequestBody(req, limitBytes) {
             size += chunk.length;
             if (limitBytes && size > limitBytes) {
                 reject(new Error('Payload too large'));
-                req.destroy();
+                req.resume();
                 return;
             }
             chunks.push(chunk);
         });
         req.on('end', function () {
-            resolve(Buffer.concat(chunks));
+            if (!limitBytes || size <= limitBytes) resolve(Buffer.concat(chunks));
         });
         req.on('error', reject);
     });
@@ -50,6 +58,7 @@ async function readRequestBody(req, limitBytes) {
 const WEAVER_ROOT = path.join(__dirname, '..', 'docs');
 const WEAVER_FILES = new Map([
     ['index.html', 'text/html; charset=utf-8'],
+    ['chapter-body.js', 'application/javascript; charset=utf-8'],
     ['app.js', 'application/javascript; charset=utf-8'],
     ['createstory.js', 'application/javascript; charset=utf-8'],
     ['realtime-speech.js', 'application/javascript; charset=utf-8'],
@@ -157,6 +166,16 @@ async function handleRequest(req, res, serverConfig) {
     }
 
     const slug = parts[1];
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(slug)) {
+        sendResponse(res, {statusCode: 400, body: 'Invalid story ID'});
+        return;
+    }
+    // A disconnected or slow client must not hold up shared generation or streaming.
+    const deadline = setTimeout(() => {
+        if (!res.headersSent && !res.destroyed) sendResponse(res, {statusCode: 504, body: 'Generation still pending. Retry later.'});
+    }, 15 * 60 * 1000);
+    res.once('close', () => clearTimeout(deadline));
+    res.once('finish', () => clearTimeout(deadline));
 
     // The browser SPA uses an explicit import token, not cookies. Allow
     // cross-origin requests for this endpoint only when authentication is configured.
@@ -197,12 +216,16 @@ async function handleRequest(req, res, serverConfig) {
             return;
         }
 
-        if (method !== 'GET') {
-            res.statusCode = 405;
-            res.setHeader('Content-Type', 'text/plain');
-            res.end('Method not allowed');
-            return;
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'audio') {
+            const match = /^(\d+)\.mp3$/.exec(parts[3]);
+            if (match) {
+                const index = Number(match[1]);
+                if (!Number.isSafeInteger(index) || index < 1) return sendResponse(res, {statusCode: 404});
+                const result = await serveChapterAudio(slug, index, serverConfig, method, req.headers.range, res);
+                return sendResponse(res, result);
+            }
         }
+        if (method !== 'GET') return sendResponse(res, {statusCode: 405, body: 'Method not allowed'});
 
         if (parts.length === 2) {
             const result = await serveStoryIndex(slug, serverConfig);
@@ -254,21 +277,17 @@ async function handleRequest(req, res, serverConfig) {
         }
 
         if (parts[2] === 'chapters' && parts.length === 4) {
-            const chapterMatch = parts[3].match(/^0*([0-9]+)\.(md|mp3|html)$/);
+            const chapterMatch = parts[3].match(/^0*([0-9]+)\.(md|html)$/);
             if (!chapterMatch) {
                 res.statusCode = 404;
                 res.setHeader('Content-Type', 'text/plain');
                 res.end('Not found');
                 return;
             }
-            const index = parseInt(chapterMatch[1], 10);
+            const index = Number(chapterMatch[1]);
+            if (!Number.isSafeInteger(index) || index < 1) return sendResponse(res, {statusCode: 404});
             if (chapterMatch[2] === 'md') {
                 const result = await serveChapterMarkdown(slug, index, serverConfig);
-                sendResponse(res, result);
-                return;
-            }
-            if (chapterMatch[2] === 'mp3') {
-                const result = await serveChapterAudio(slug, index, serverConfig);
                 sendResponse(res, result);
                 return;
             }
@@ -283,7 +302,9 @@ async function handleRequest(req, res, serverConfig) {
         res.setHeader('Content-Type', 'text/plain');
         res.end('Not found');
     } catch (e) {
+        if (e.message === 'Payload too large') return sendResponse(res, {statusCode: 413, body: e.message});
         logError(method + ' ' + pathname + ' failed', e);
+        if (res.destroyed || res.writableEnded) return;
         res.statusCode = 500;
         res.setHeader('Content-Type', 'text/plain');
         res.end('Internal server error. See server logs for details.');
