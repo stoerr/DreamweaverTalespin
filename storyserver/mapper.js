@@ -225,6 +225,10 @@ async function handleRequest(req, res, serverConfig) {
                 return sendResponse(res, result);
             }
         }
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 3 && parts[2] === 'cover.jpg') {
+            const result = await serveCoverImage(slug, serverConfig, method);
+            return sendResponse(res, result);
+        }
         if (method !== 'GET') return sendResponse(res, {statusCode: 405, body: 'Method not allowed'});
 
         if (parts.length === 2) {
@@ -266,16 +270,6 @@ async function handleRequest(req, res, serverConfig) {
             sendResponse(res, result);
             return;
         }
-        if (parts[2] === 'cover.jpg' && parts.length === 3) {
-            res.once('close', function () {
-                if (!res.writableFinished) logError('Cover connection closed for ' + slug,
-                    new Error('Client disconnected before the cover response finished'));
-            });
-            const result = await serveCoverImage(slug, serverConfig);
-            sendResponse(res, result);
-            return;
-        }
-
         if (parts[2] === 'chapters' && parts.length === 4) {
             const chapterMatch = parts[3].match(/^0*([0-9]+)\.(md|html)$/);
             if (!chapterMatch) {

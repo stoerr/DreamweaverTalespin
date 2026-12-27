@@ -576,11 +576,7 @@ async function ensureOutline(slug, paths, storyConfig) {
         const generated = await generateOutline(storyConfig);
         const body = JSON.stringify(generated, null, 2);
         await writeFileAtomic(paths.outline, body, 'utf8');
-        setImmediate(function () {
-            ensureCover(slug, paths, storyConfig, generated).catch(function (e) {
-                logError('Background cover generation failed for story ' + slug, e);
-            });
-        });
+        backgroundGenerateCover(slug, paths, storyConfig, generated);
         logInfo('Finished outline for story ' + slug);
         return {status: 'ready', outline: generated, content: body};
     });
@@ -612,15 +608,16 @@ async function ensureAudio(index, slug, paths, outline, config) {
         await ensureDir(paths.audioDir);
         // Detect missing tooling before incurring generation charges.
         await runTool('ffmpeg', ['-version'], paths.audioDir);
+        if (!await fileExists(paths.cover)) backgroundGenerateCover(slug, paths, config, outline);
         if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
-        const cover = await ensureCover(slug, paths, config, outline).catch(() => null);
         const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
         const buffers = [];
         logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
         for (const part of chunkTextForTts(chapter, 4000)) {
             buffers.push(await textToSpeech(part, {model: config.ttsModel, voice: config.voice, instructions: config.ttsInstructions}));
         }
-        await publishMp3(file, buffers, index, config, cover && cover.path);
+        const cover = await fileExists(paths.cover) ? paths.cover : null;
+        await publishMp3(file, buffers, index, config, cover);
         logInfo('Finished audio for chapter ' + index + ' of story ' + slug);
     });
 }
@@ -942,17 +939,12 @@ async function buildEpub(slug, paths, outline, storyConfig) {
     logInfo('Finished epub for story ' + slug);
 }
 
-async function ensureCover(slug, paths, storyConfig, outline) {
-    const exists = await fileExists(paths.cover);
-    if (exists) return {status: 'ready', path: paths.cover};
+function ensureCover(slug, paths, storyConfig, outline) {
     const started = Date.now();
     const key = 'cover:' + slug;
     return generateOnce(key, async () => {
         if (await fileExists(paths.cover)) return {status: 'ready', path: paths.cover};
         await ensureDir(paths.base);
-        if (!outline) {
-            outline = await loadOutline(paths);
-        }
         if (!outline) throw new Error('Outline required for cover generation');
         const meta = [
             'Title: ' + (outline.title || storyConfig.title || slug),
@@ -981,6 +973,11 @@ async function ensureCover(slug, paths, storyConfig, outline) {
         logError('Failed generating cover for story ' + slug + ' after ' + (Date.now() - started) + ' ms', e);
         throw e;
     });
+}
+
+function backgroundGenerateCover(slug, paths, storyConfig, outline) {
+    if (jobs.has('cover:' + slug)) return;
+    ensureCover(slug, paths, storyConfig, outline).catch(() => {}); // ensureCover logs failures.
 }
 
 async function serveZip(slug, serverConfig) {
@@ -1013,17 +1010,20 @@ async function serveEpub(slug, serverConfig) {
     return buildEpubResponse(fs.createReadStream(file));
 }
 
-async function serveCoverImage(slug, serverConfig) {
+async function serveCoverImage(slug, serverConfig, method) {
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
     const paths = pathForStory(baseDir, slug);
     const storyConfRaw = await loadStoryConfig(paths);
     if (!storyConfRaw) return buildMissing();
-    const storyConfig = normalizeStoryConfig(storyConfRaw, serverConfig);
-    storyConfig.slug = slug;
-    storyConfig.storiesDir = baseDir;
-    await ensureCover(slug, paths, storyConfig);
-    const buf = await fs.promises.readFile(paths.cover);
-    return buildImageResponse(buf);
+    const pending = jobs.has('cover:' + slug);
+    if (await fileExists(paths.cover)) return buildImageResponse(await fs.promises.readFile(paths.cover));
+    if (!pending) {
+        if (method === 'HEAD') return buildMissing();
+        const outline = await loadOutline(paths);
+        if (!outline) return buildMissing();
+        backgroundGenerateCover(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
+    }
+    return {statusCode: 202, headers: {'Cache-Control': 'no-store', 'Retry-After': '2'}};
 }
 
 async function serveFeed(slug, serverConfig) {
@@ -1118,8 +1118,10 @@ function buildIndexHtml(slug, config, outline, hasCover, baseUrl, nonce) {
     }
 
     var coverHtml = '';
-    if (hasCover) {
-        coverHtml = '<img src="' + xmlEscape(coverPath) + '" alt="Cover" class="img-fluid rounded shadow-sm float-md-end ms-md-3 mb-3" style="max-width:320px; min-width:200px;">';
+    if (hasCover || hasOutline) {
+        const imageSource = (hasCover ? 'src="' : 'hidden data-src="') + xmlEscape(coverPath) + '"';
+        coverHtml = '<img id="story-cover" ' + imageSource + ' alt="Cover" class="img-fluid rounded shadow-sm float-md-end ms-md-3 mb-3" style="max-width:320px; min-width:200px;">';
+        if (!hasCover) coverHtml += '<p id="cover-status" class="text-muted small" role="status">Generating cover…</p>';
     }
 
     var socialMeta = '';
@@ -1184,6 +1186,20 @@ function buildIndexHtml(slug, config, outline, hasCover, baseUrl, nonce) {
         'function setStatus(msg,cls){statusEl.textContent=msg;statusEl.className="mb-3 "+(cls||"text-muted small");}' +
         'function poll(){setStatus("Generating outline...","text-info");fetch("/stories/"+slug+"/outline.json").then(function(r){if(r.status===200){r.json().then(function(){location.reload();});return;}if(r.status===202){setTimeout(poll,1500);return;}setStatus("Failed: "+r.status+" "+r.statusText,"text-danger");}).catch(function(e){setStatus("Error: "+e.message,"text-danger");});}' +
         'if(btn){btn.addEventListener("click",function(){poll();});}' +
+        'var cover=document.querySelector("#story-cover[data-src]");' +
+        'var coverStatus=document.getElementById("cover-status");' +
+        'function coverUnavailable(){coverStatus.textContent="Cover unavailable.";}' +
+        'async function pollCover(){' +
+        'try{' +
+        'var response=await fetch(cover.dataset.src,{method:"HEAD",cache:"no-store"});' +
+        'if(response.status===202){setTimeout(pollCover,2000);return;}' +
+        'if(response.status!==200){coverUnavailable();return;}' +
+        'cover.addEventListener("load",function(){cover.hidden=false;coverStatus.remove();},{once:true});' +
+        'cover.addEventListener("error",coverUnavailable,{once:true});' +
+        'cover.src=cover.dataset.src;' +
+        '}catch(e){coverUnavailable();}' +
+        '}' +
+        'if(cover){pollCover();}' +
         '})();' +
         '</script>' +
         '</body></html>';
@@ -1312,9 +1328,9 @@ async function serveStoryIndex(slug, serverConfig) {
     if (!storyConfRaw) return buildMissing();
     const storyConfig = normalizeStoryConfig(storyConfRaw, serverConfig);
     const outline = await loadOutline(paths);
-    let coverReady = await fileExists(paths.cover);
+    const coverReady = await fileExists(paths.cover);
     if (!coverReady && outline) {
-        coverReady = !!(await ensureCover(slug, paths, storyConfig, outline).catch(() => null));
+        backgroundGenerateCover(slug, paths, storyConfig, outline);
     }
     const nonce = randomBytes(18).toString('base64');
     const html = buildIndexHtml(slug, storyConfig, outline, coverReady, serverConfig.baseUrl, nonce);

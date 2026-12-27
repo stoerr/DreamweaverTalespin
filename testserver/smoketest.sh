@@ -104,14 +104,20 @@ check "uploadstory.sh" "0" "$UPLOAD_RC"
 curl -s -o "$WORK/ch1.md" -w '%{http_code}' "$BASE/stories/$SLUG/chapters/1.md" >"$WORK/ch1.code" &
 curl -s -o "$WORK/ch2.md" -w '%{http_code}' "$BASE/stories/$SLUG/chapters/2.md" >"$WORK/ch2.code" &
 curl -s -o "$WORK/ch2b.md" -w '%{http_code}' "$BASE/stories/$SLUG/chapters/2.md" >"$WORK/ch2b.code" &
-curl -s -o "$WORK/cover.jpg" -w '%{http_code}' "$BASE/stories/$SLUG/cover.jpg" >"$WORK/cover.code" &
+cover_url="$BASE/stories/$SLUG/cover.jpg"
+check "cover accepted for background generation" "202" "$(curl -s -o /dev/null -w '%{http_code}' "$cover_url")"
+check "story index status" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/stories/$SLUG/index.html")"
 wait
 
 check "chapter 1 status" "200" "$(cat "$WORK/ch1.code")"
 check "chapter 2 status" "200" "$(cat "$WORK/ch2.code")"
 check "chapter 2 (parallel request) status" "200" "$(cat "$WORK/ch2b.code")"
-check "cover status" "200" "$(cat "$WORK/cover.code")"
-check "story index status" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/stories/$SLUG/index.html")"
+for ((attempt = 0; attempt < 160; attempt++)); do
+  cover_code="$(curl -s -I -o /dev/null -w '%{http_code}' "$cover_url")"
+  [[ "$cover_code" == "202" ]] || break
+  sleep 2
+done
+check "cover ready" "200" "$cover_code"
 
 LOG_SRC="$WORK/server.out"
 
