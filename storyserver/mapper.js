@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, importStoryFromExport} = require('./storygen');
+const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_CHARACTER_SHEET_CHANGES, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
     if (res.destroyed || res.writableEnded) {
@@ -242,10 +242,27 @@ async function handleRequest(req, res, serverConfig) {
             return sendResponse(res, result);
         }
         if ((method === 'GET' || method === 'POST') && parts.length === 5 && parts[2] === 'characters' && parts[4] === 'generation') {
-            if (method === 'POST' && req.headers['x-story-action'] !== 'regenerate-character-sheet') {
-                return sendResponse(res, {statusCode: 403, body: 'Missing character sheet regeneration header'});
+            let changes = '';
+            if (method === 'POST') {
+                if (req.headers['x-story-action'] !== 'regenerate-character-sheet') {
+                    return sendResponse(res, {statusCode: 403, body: 'Missing character sheet regeneration header'});
+                }
+                const body = await readRequestBody(req, 16 * 1024);
+                if (body.length) {
+                    let payload;
+                    try {
+                        payload = JSON.parse(body.toString('utf8'));
+                    } catch (error) {
+                        return sendResponse(res, {statusCode: 400, body: 'Invalid JSON'});
+                    }
+                    if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+                        (payload.changes !== undefined && (typeof payload.changes !== 'string' || payload.changes.length > MAX_CHARACTER_SHEET_CHANGES))) {
+                        return sendResponse(res, {statusCode: 400, body: 'Invalid character sheet changes'});
+                    }
+                    changes = payload.changes?.trim() || '';
+                }
             }
-            const result = await serveCharacterSheetGeneration(slug, parts[3], serverConfig, method);
+            const result = await serveCharacterSheetGeneration(slug, parts[3], serverConfig, method, changes);
             return sendResponse(res, result);
         }
         if (method !== 'GET') return sendResponse(res, {statusCode: 405, body: 'Method not allowed'});
