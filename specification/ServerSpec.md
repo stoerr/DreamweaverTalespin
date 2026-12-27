@@ -77,6 +77,7 @@ Story-specific endpoints are under /stories/{slug}/….
     • 200 OK + text/html: Generated summary page rendered with Bootstrap (via CDN) in a light pastel style.
     • Shows config.json data, outline (if present), character list, and links to outline.json, feed.rss, and every chapter’s Markdown/HTML/audio paths (even if not yet generated).
     • Includes a “Generate outline” button that calls /stories/{slug}/outline.json; reloads the page when the outline is ready.
+    • If the outline exists and the cover is missing, starts cover generation in the background. The page polls for the cover and displays it as soon as it is ready.
 
 2.1 Outline
 • GET /stories/{slug}/outline.json
@@ -131,12 +132,13 @@ Responses:
 • 404 Not Found if {slug} or config.json missing.
 
 2.8 Cover image
-• GET /stories/{slug}/cover.jpg
+• GET or HEAD /stories/{slug}/cover.jpg
 
 Responses:
 • Existing PNG files from earlier installations are served as image/png and embedded as PNG in new EPUBs. They are never regenerated automatically.
 • 200 OK + image/jpeg: generated cover art based on the story idea (model set by imageModel, default gpt-image-2.5-flare).
-• 404 Not Found if {slug} or config.json missing.
+• 202 Accepted while cover generation is running, with Retry-After. A GET for a missing cover starts generation if the outline exists. A HEAD request only checks availability.
+• 404 Not Found if the story or outline is missing, or a HEAD request finds neither a cover nor an active job.
 
 ⸻
 
