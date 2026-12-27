@@ -23,6 +23,10 @@ function performRequest(path, payload, expectBinary, extraHeaders) {
         };
 
         const req = https.request(options, (res) => {
+            const requestId = res.headers['x-request-id'] || 'unknown';
+            const context = path + ' HTTP ' + res.statusCode + ' (request ID ' + requestId + ')';
+            res.on('error', reject);
+            res.on('aborted', () => reject(new Error(context + ' response aborted before completion')));
             const chunks = [];
             res.on('data', (chunk) => chunks.push(chunk));
             res.on('end', () => {
@@ -30,18 +34,19 @@ function performRequest(path, payload, expectBinary, extraHeaders) {
                 const contentType = res.headers['content-type'] || '';
 
                 if (res.statusCode < 200 || res.statusCode >= 300) {
-                    let msg = 'OpenAI request failed with status ' + res.statusCode;
+                    let msg = 'OpenAI request failed: ' + context;
                     if (contentType.indexOf('application/json') >= 0) {
                         try {
                             const parsed = JSON.parse(buffer.toString('utf8'));
-                            if (parsed && parsed.error && parsed.error.message) msg = parsed.error.message;
+                            if (parsed && parsed.error && parsed.error.message) msg += ': ' + parsed.error.message;
                         } catch (e) {
                             msg = msg + ' ' + buffer.toString('utf8');
                         }
                     } else {
                         msg = msg + ' ' + buffer.toString('utf8');
                     }
-                    reject(new Error(msg));
+                    // Keep API keys out of log messages even if the API echoes one.
+                    reject(new Error(msg.split(apiKey).join('[redacted]')));
                     return;
                 }
 
@@ -105,12 +110,19 @@ async function generateImage(prompt, opts) {
     const body = {
         model: (opts && opts.model) || 'gpt-image-2.5-flare',
         prompt: prompt,
-        size: (opts && opts.size) || '1024x1024'
+        size: (opts && opts.size) || '1024x1024',
+        output_format: 'jpeg'
     };
     const response = await performRequest('/v1/images/generations', body, false, null);
     const entry = response && response.data && response.data[0];
     const b64 = entry && entry.b64_json;
-    if (b64) return Buffer.from(b64, 'base64');
+    if (b64) {
+        const image = Buffer.from(b64, 'base64');
+        if (image.length < 3 || image.toString('hex', 0, 3) !== 'ffd8ff') {
+            throw new Error('Expected JPEG data from OpenAI image generation');
+        }
+        return image;
+    }
     if (entry && entry.url) throw new Error('Image generation returned URL, expected base64 content');
     throw new Error('Invalid response from OpenAI image generation');
 }

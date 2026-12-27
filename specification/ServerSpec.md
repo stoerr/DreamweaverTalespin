@@ -71,7 +71,7 @@ Story-specific endpoints are under /stories/{slug}/….
 
 2.0 Global story index
 • GET /storyindex.html (or /storyindex)
-    • 200 OK + text/html: lists all stories discovered under stories/{slug}/ that contain a config.json, showing title, language, story idea, and whether the outline exists. Links into each /stories/{slug}/index.html.
+    • 200 OK + text/html: lists all stories discovered under stories/{slug}/ that contain a config.json, showing title, language, story idea, and whether the outline exists. Links into each /stories/{slug}/index.html. Shows existing cover thumbnails without initiating generation for stories that lack covers.
 
 2.0 Story landing page
 • GET /stories/{slug}/ (or /stories/{slug}/index.html)
@@ -157,6 +157,7 @@ Responses:
 • GET /stories/{slug}/cover.jpg
 
 Responses:
+• Existing PNG files from earlier installations are served as image/png and embedded as PNG in new EPUBs. They are never regenerated automatically.
 • 200 OK + image/jpeg: generated cover art based on the story idea (model set by imageModel, default gpt-image-2.5-flare).
 • 202 Accepted if generation is in progress.
 • 404 Not Found if {slug} or config.json missing.
