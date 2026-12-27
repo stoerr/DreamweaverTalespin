@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_CHARACTER_SHEET_CHANGES, importStoryFromExport} = require('./storygen');
+const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveChapterImage, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_CHARACTER_SHEET_CHANGES, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
     if (res.destroyed || res.writableEnded) {
@@ -264,6 +264,15 @@ async function handleRequest(req, res, serverConfig) {
             }
             const result = await serveCharacterSheetGeneration(slug, parts[3], serverConfig, method, changes);
             return sendResponse(res, result);
+        }
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'chapters') {
+            const image = /^([0-9]+)\.jpg$/.exec(parts[3]);
+            if (image) {
+                const index = Number(image[1]);
+                if (!Number.isSafeInteger(index) || index < 1) return sendResponse(res, {statusCode: 404});
+                const result = await serveChapterImage(slug, index, serverConfig, method);
+                return sendResponse(res, result);
+            }
         }
         if (method !== 'GET') return sendResponse(res, {statusCode: 405, body: 'Method not allowed'});
 

@@ -38,6 +38,7 @@ Required files and directories:
 • Lazily created, never regenerated:
 • stories/{slug}/outline.json
 • stories/{slug}/chapters/NNN.md (chapter N, zero-padded)
+• stories/{slug}/chapters/NNN.jpg (landscape illustration for chapter N)
 • stories/{slug}/audio/NNN.mp3
 • stories/{slug}/audio/{slug}.m3u (playlist with relative links to all mp3 files)
 • stories/{slug}/audio/{slug}.zip (zip with all mp3s, generated via external zip)
@@ -117,6 +118,7 @@ Responses:
 Responses:
 • 200 OK + text/html body: page that fetches and renders the Markdown via a CDN markdown renderer (e.g., marked), styled with Bootstrap.
 • Page shows navigation links to previous/next chapter when known (from outline.json) and back to /stories/{slug}/index.html.
+• The chapter illustration appears above the text as soon as it is ready. The story page shows thumbnails beside the chapter summaries.
 
 2.6 Audio playlist
 • GET /stories/{slug}/audio/{slug}.m3u
@@ -151,6 +153,11 @@ Responses:
 • Each character has a regeneration button. POST /stories/{slug}/characters/{filename}/generation with X-Story-Action set to regenerate-character-sheet starts or joins a background job and returns 202 plus the current sheet version. GET on the same route returns 202 while work is pending and 200 with the available version (or null) when idle. The old image stays visible until a replacement has loaded.
 • The regeneration request accepts an optional JSON body with a `changes` string of up to 2,000 characters. The current sheet is used as the image reference. If a sheet job is already running, a request with changes returns 409 and the page keeps the unsent text for a retry.
 • For a new cover, the server first generates the missing sheets and then gives all of them to the image model as visual references alongside the cover prompt. For more than 16 characters, FFmpeg groups the sheets into reference grids for the image API. If a sheet fails, a later story-page request can retry it while reusing the completed sheets.
+
+2.10 Chapter illustrations
+• GET or HEAD /stories/{slug}/chapters/{n}.jpg
+• Returns 200 with image/jpeg when ready, 202 while the illustration is queued or being generated, or 404 for an unknown chapter or unavailable image. GET can start artwork generation for a story with an outline. HEAD only checks for the result.
+• An outline generated on the server or an opened story or chapter page queues missing illustrations. The server uses each chapter's outline and an excerpt of any existing chapter text. It attaches the character sheets as visual references and generates 1536 × 1024 JPEGs in the background. Existing illustrations are reused.
 
 ⸻
 

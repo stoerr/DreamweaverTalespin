@@ -137,6 +137,7 @@ function pathForStory(baseDir, slug) {
             const name = String(index).padStart(3, '0') + '.md';
             return path.join(chaptersDir, name);
         },
+        chapterImage: index => path.join(chaptersDir, String(index).padStart(3, '0') + '.jpg'),
         legacyCharacterSheet: index => path.join(legacyCharactersDir, String(index).padStart(3, '0') + '.jpg'),
         audioFile: function (index) {
             const name = String(index).padStart(3, '0') + '.mp3';
@@ -606,6 +607,7 @@ async function ensureOutline(slug, paths, storyConfig) {
         const body = JSON.stringify(generated, null, 2);
         await writeFileAtomic(paths.outline, body, 'utf8');
         backgroundGenerateCover(slug, paths, storyConfig, generated);
+        backgroundGenerateChapterImages(slug, paths, storyConfig, generated);
         logInfo('Finished outline for story ' + slug);
         return {status: 'ready', outline: generated, content: body};
     });
@@ -1028,14 +1030,14 @@ function ensureCharacterSheets(slug, paths, storyConfig, outline, characters) {
     });
 }
 
-async function loadCoverReferences(paths, characters) {
+async function loadCharacterSheetReferences(paths, characters) {
     const files = characters.map((character, index) =>
         path.join(paths.charactersDir, characterSheetFilename(index + 1, character.name)));
     if (files.length <= MAX_IMAGE_REFERENCES) {
         return Promise.all(files.map(file => fs.promises.readFile(file)));
     }
     // The edit endpoint accepts a limited number of inputs. Pack every sheet into ordered grids for larger casts.
-    const dir = await fs.promises.mkdtemp(path.join(paths.charactersDir, '.cover-references-'));
+    const dir = await fs.promises.mkdtemp(path.join(paths.charactersDir, '.image-references-'));
     const gridSize = Math.ceil(files.length / MAX_IMAGE_REFERENCES);
     const grids = [];
     try {
@@ -1086,7 +1088,7 @@ function ensureCover(slug, paths, storyConfig, outline, regenerate = false) {
             'Create the image for the book, not an image of the book itself. ' +
             'Use an appropriate image for the following story info:\n' + meta.join('\n');
         await ensureCharacterSheets(slug, paths, storyConfig, outline, characters);
-        const references = await loadCoverReferences(paths, characters);
+        const references = await loadCharacterSheetReferences(paths, characters);
         logInfo('Generating cover for story ' + slug);
         const img = await generateImage(prompt, {model: storyConfig.imageModel, size: '1024x1024', references});
         await writeFileAtomic(paths.cover, img);
@@ -1100,6 +1102,79 @@ function ensureCover(slug, paths, storyConfig, outline, regenerate = false) {
 function backgroundGenerateCover(slug, paths, storyConfig, outline, regenerate = false) {
     if (jobs.has('cover:' + slug)) return;
     ensureCover(slug, paths, storyConfig, outline, regenerate).catch(() => {}); // ensureCover logs failures.
+}
+
+const chapterImageQueues = new Map();
+
+function backgroundGenerateChapterImages(slug, paths, storyConfig, outline) {
+    if (!outline?.chapters?.length || chapterImageQueues.has(slug)) return;
+    const pending = new Set(outline.chapters.map((_, index) => index + 1));
+    chapterImageQueues.set(slug, pending);
+    generateChapterImages(slug, paths, storyConfig, outline, pending)
+        .catch(error => logError('Chapter images unavailable for story ' + slug, error))
+        .finally(() => chapterImageQueues.delete(slug));
+}
+
+async function generateChapterImages(slug, paths, storyConfig, outline, pending) {
+    for (const index of pending) {
+        if (await fileExists(paths.chapterImage(index))) pending.delete(index);
+    }
+    if (!pending.size) return;
+
+    const characters = storyCharacters(outline);
+    await ensureCharacterSheets(slug, paths, storyConfig, outline, characters);
+    const references = await loadCharacterSheetReferences(paths, characters);
+    const characterList = characters.map((character, index) =>
+        (index + 1) + '. ' + [character.name, character.description].filter(Boolean).join(': '));
+    await ensureDir(paths.chaptersDir);
+    for (const index of pending) {
+        try {
+            const chapter = outline.chapters[index - 1];
+            const excerpt = await fileExists(paths.chapterFile(index))
+                ? (await readChapter(paths, index, outline, false)).slice(0, 6000) : '';
+            const prompt = [
+                'Create a landscape interior illustration for this specific book chapter in warm pastel colors with a gentle style.',
+                'Show one representative scene from the chapter. Use its setting and action, and include only characters present in that scene.',
+                'Create a single full-bleed illustration without text, captions, book mockups, or reference-sheet panels.',
+                'Book: ' + (outline.title || storyConfig.title || slug),
+                'Chapter: ' + (chapter.chaptertitle || chapter.title || index),
+                'Summary: ' + (chapter.chaptershortdescription || chapter.description || ''),
+                'Chapter details: ' + (chapter.chapterdetails || ''),
+                ...(excerpt ? ['Chapter excerpt:', excerpt] : []),
+                ...(references.length ? [
+                    'Use the attached sheets to match the appearance of any characters you depict. The sheets match the numbered list below in order. Within a grid, read left to right and top to bottom.',
+                    ...characterList
+                ] : [])
+            ].join('\n');
+            logInfo('Generating image for chapter ' + index + ' of story ' + slug);
+            const image = await generateImage(prompt, {model: storyConfig.imageModel, size: '1536x1024', references});
+            await writeFileAtomic(paths.chapterImage(index), image);
+            logInfo('Finished image for chapter ' + index + ' of story ' + slug);
+        } catch (error) {
+            logError('Failed generating image for chapter ' + index + ' of story ' + slug, error);
+        } finally {
+            pending.delete(index);
+        }
+    }
+}
+
+async function serveChapterImage(slug, index, serverConfig, method) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    if (!await fileExists(paths.config)) return buildMissing();
+    const queue = chapterImageQueues.get(slug);
+    const pending = queue?.has(index);
+    const file = paths.chapterImage(index);
+    if (await fileExists(file)) {
+        if (method === 'HEAD') return {statusCode: 200, headers: {'Content-Type': 'image/jpeg'}};
+        return buildImageResponse(await fs.promises.readFile(file));
+    }
+    if (pending) return buildPendingImage();
+    if (method === 'HEAD' || queue) return buildMissing();
+    const outline = await loadOutline(paths);
+    const storyConfRaw = await loadStoryConfig(paths);
+    if (!storyConfRaw || !outline?.chapters?.[index - 1]) return buildMissing();
+    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
+    return buildPendingImage();
 }
 
 async function serveZip(slug, serverConfig) {
@@ -1253,7 +1328,46 @@ async function servePlaylist(slug, serverConfig) {
     return buildPlaylistResponse(playlist(outline, prefix));
 }
 
-function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl, nonce) {
+function renderChapterImage(slug, index, ready, thumbnail = false) {
+    const url = '/stories/' + slug + '/chapters/' + index + '.jpg';
+    const source = ready ? 'src="' + url + '"' : 'hidden data-chapter-image="' + url + '"';
+    const layout = thumbnail ? 'chapter-image-thumbnail float-sm-start me-sm-3 mb-2' : 'w-100 mb-3';
+    return '<img ' + source + ' class="img-fluid rounded ' + layout + '" alt="Illustration for chapter ' + index + '">';
+}
+
+const CHAPTER_IMAGE_SCRIPT = `
+    function loadChapterImages() {
+        document.querySelectorAll('img[data-chapter-image]').forEach(image => {
+            const url = image.dataset.chapterImage;
+            const status = image.parentElement.querySelector('[data-chapter-image-status]');
+            const unavailable = () => { if (status) status.textContent = 'Chapter image unavailable.'; };
+            async function poll() {
+                try {
+                    const response = await fetch(url, {method: 'HEAD', cache: 'no-store'});
+                    if (response.status === 202) {
+                        setTimeout(poll, 4000);
+                        return;
+                    }
+                    if (!response.ok) {
+                        unavailable();
+                        return;
+                    }
+                    image.addEventListener('load', () => {
+                        image.hidden = false;
+                        if (status) status.remove();
+                    }, {once: true});
+                    image.addEventListener('error', unavailable, {once: true});
+                    image.src = url;
+                } catch (error) {
+                    unavailable();
+                }
+            }
+            poll();
+        });
+    }
+`;
+
+function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce) {
     var safeSlug = xmlEscape(slug);
     var base = (baseUrl || '').replace(/\/+$/, '');
     var coverPath = '/stories/' + safeSlug + '/cover.jpg';
@@ -1271,7 +1385,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
             var mdLink = '/stories/' + slug + '/chapters/' + idx + '.md';
             var htmlLink = '/stories/' + slug + '/chapters/' + idx + '.html';
             var audioLink = '/stories/' + slug + '/audio/' + padded + '.mp3';
-            items += '<div class="p-3 mb-3 rounded shadow-sm" style="background-color:#f5f7fb;">' +
+            items += '<div class="p-3 mb-3 rounded shadow-sm clearfix" style="background-color:#f5f7fb;">' +
+                renderChapterImage(safeSlug, idx, chapterImages[i], true) +
                 '<div class="d-flex justify-content-between align-items-center mb-2">' +
                 '<div><span class="badge bg-info text-dark me-2">Chapter ' + idx + '</span><strong>' + xmlEscape(title) + '</strong></div>' +
                 '<div class="small text-muted">' + xmlEscape(desc) + '</div>' +
@@ -1368,6 +1483,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
         '.character-card{display:grid;grid-template-columns:min(8rem,30%) minmax(0,1fr);align-items:start;gap:.75rem;background:#f1f8ff;overflow-wrap:anywhere;}' +
         '.artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;} .artwork-zoom img{display:block;width:100%;height:auto;}' +
         '.character-sheet{width:100%;} .story-cover{width:min(320px,100%);}' +
+        '.chapter-image-thumbnail{width:min(12rem,100%);}' +
         '#artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden;} #artwork-dialog::backdrop{background:rgba(0,0,0,.85);}' +
         '#artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out;} #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain;}</style>' +
         '</head><body>' +
@@ -1495,13 +1611,14 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
                     artworkDialog.showModal();
                 });
             });
-        }` +
+        }` + CHAPTER_IMAGE_SCRIPT +
+        'loadChapterImages();' +
         '})();' +
         '</script>' +
         '</body></html>';
 }
 
-function buildChapterHtml(slug, chapterIndex, nonce) {
+function buildChapterHtml(slug, chapterIndex, imageReady, nonce) {
     var safeSlug = xmlEscape(slug);
     var idx = chapterIndex;
     var prev = idx > 1 ? '<a class="btn btn-outline-primary me-2" href="/stories/' + safeSlug + '/chapters/' + (idx - 1) + '.html">&laquo; Previous</a>' : '';
@@ -1522,6 +1639,8 @@ function buildChapterHtml(slug, chapterIndex, nonce) {
         '<div class="d-flex align-items-center">' + prev + next + '</div>' +
         '</div>' +
         '<div id="status" class="text-muted mb-2 small">Loading chapter...</div>' +
+        '<div>' + renderChapterImage(safeSlug, idx, imageReady) +
+        (imageReady ? '' : '<p class="text-muted small" role="status" data-chapter-image-status>Generating chapter image…</p>') + '</div>' +
         '<div id="chapter-content" class="chapter-body"></div>' +
         '</div>' +
         '</div>' +
@@ -1537,7 +1656,8 @@ function buildChapterHtml(slug, chapterIndex, nonce) {
         'function loadOutline(){return fetch("/stories/"+slug+"/outline.json").then(function(r){if(r.status===200)return r.json();if(r.status===202){setStatus("Generating outline...","text-info");return new Promise(function(res){setTimeout(function(){loadOutline().then(res);},1500);});}throw new Error("Failed to load outline: "+r.status);});}' +
         'function updateNav(outline){if(!outline||!outline.chapters)return;var total=outline.chapters.length; if(idx>=total) {nextLink.classList.add("disabled"); nextLink.href="#";} else {nextLink.classList.remove("disabled"); nextLink.href="/stories/"+slug+"/chapters/"+(idx+1)+".html";} var ch=outline.chapters[idx-1]; if(ch){titleEl.textContent="Chapter "+idx+": "+(ch.chaptertitle||ch.title||"");}}' +
         'function loadMarkdown(){setStatus("Generating chapter content...","text-info");return fetch("/stories/"+slug+"/chapters/"+idx+".md").then(function(r){if(r.status===200)return r.text();if(r.status===202){setStatus("Chapter is being generated...","text-info");return new Promise(function(res){setTimeout(function(){loadMarkdown().then(res);},1500);});}throw new Error("Failed to load chapter: "+r.status);});}' +
-        'loadOutline().then(function(out){updateNav(out);}).catch(function(e){setStatus(e.message,"text-danger");});' +
+        CHAPTER_IMAGE_SCRIPT +
+        'loadOutline().then(function(out){updateNav(out);loadChapterImages();}).catch(function(e){setStatus(e.message,"text-danger");});' +
         'loadMarkdown().then(function(md){setStatus("","text-muted");contentEl.innerHTML=marked.parse(md);}).catch(function(e){setStatus(e.message,"text-danger");});' +
         '})();' +
         '</script>' +
@@ -1627,6 +1747,7 @@ async function serveStoryIndex(slug, serverConfig) {
     const characters = storyCharacters(outline);
     const coverVersion = await getImageVersion(paths.cover);
     if (outline) {
+        backgroundGenerateChapterImages(slug, paths, storyConfig, outline);
         if (coverVersion) {
             ensureCharacterSheets(slug, paths, storyConfig, outline, characters).catch(error => {
                 logError('Character sheets unavailable for story ' + slug, error);
@@ -1641,8 +1762,9 @@ async function serveStoryIndex(slug, serverConfig) {
         const portraitVersion = version ? null : await getImageVersion(paths.legacyCharacterSheet(number));
         return {...character, version, portraitVersion};
     }));
+    const chapterImages = await Promise.all((outline?.chapters || []).map((_, index) => fileExists(paths.chapterImage(index + 1))));
     const nonce = randomBytes(18).toString('base64');
-    const html = buildIndexHtml(slug, storyConfig, outline, coverVersion, characterPreviews, serverConfig.baseUrl, nonce);
+    const html = buildIndexHtml(slug, storyConfig, outline, coverVersion, characterPreviews, chapterImages, serverConfig.baseUrl, nonce);
     return buildHtmlResponse(html, nonce);
 }
 
@@ -1653,8 +1775,10 @@ async function serveChapterHtml(slug, chapterIndex, serverConfig) {
     if (!storyConfRaw) return buildMissing();
     const outline = await loadOutline(paths);
     if (outline && (!outline.chapters || outline.chapters.length < chapterIndex)) return buildMissing();
+    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
+    const imageReady = await fileExists(paths.chapterImage(chapterIndex));
     const nonce = randomBytes(18).toString('base64');
-    const html = buildChapterHtml(slug, chapterIndex, nonce);
+    const html = buildChapterHtml(slug, chapterIndex, imageReady, nonce);
     return buildHtmlResponse(html, nonce);
 }
 
@@ -1772,6 +1896,7 @@ module.exports = {
     MAX_CHARACTER_SHEET_CHANGES,
     serveStoryIndex,
     serveChapterHtml,
+    serveChapterImage,
     serveStoryList,
     importStoryFromExport,
     STORIES_DIR
