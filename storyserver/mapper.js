@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const {serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, importStoryFromExport} = require('./storygen');
+const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
     res.statusCode = result.statusCode;
@@ -128,7 +128,8 @@ async function handleRequest(req, res, serverConfig) {
             return;
         }
         const result = await serveStoryList(serverConfig).catch(function (e) {
-            return {statusCode: 500, headers: {'Content-Type': 'text/plain'}, body: 'Internal server error: ' + e.message};
+            logError('Failed listing stories', e);
+            return {statusCode: 500, headers: {'Content-Type': 'text/plain'}, body: 'Internal server error. See server logs for details.'};
         });
         sendResponse(res, result);
         return;
@@ -243,6 +244,10 @@ async function handleRequest(req, res, serverConfig) {
             return;
         }
         if (parts[2] === 'cover.jpg' && parts.length === 3) {
+            res.once('close', function () {
+                if (!res.writableFinished) logError('Cover connection closed for ' + slug,
+                    new Error('Client disconnected before the cover response finished'));
+            });
             const result = await serveCoverImage(slug, serverConfig);
             sendResponse(res, result);
             return;
@@ -278,9 +283,10 @@ async function handleRequest(req, res, serverConfig) {
         res.setHeader('Content-Type', 'text/plain');
         res.end('Not found');
     } catch (e) {
+        logError(method + ' ' + pathname + ' failed', e);
         res.statusCode = 500;
         res.setHeader('Content-Type', 'text/plain');
-        res.end('Internal server error: ' + e.message);
+        res.end('Internal server error. See server logs for details.');
     }
 }
 

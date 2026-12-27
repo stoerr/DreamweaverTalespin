@@ -36,8 +36,17 @@ function logInfo(msg) {
     console.error(ts() + ' INFO ' + msg);
 }
 
+const loggedErrors = new WeakSet();
 function logError(msg, err) {
-    console.error(ts() + ' ERROR ' + msg + (err ? (' :: ' + err.message || err) : ''));
+    const error = err instanceof Error ? err : new Error(String(err));
+    // The same failure can propagate through generation and the HTTP handler.
+    if (loggedErrors.has(error)) return;
+    loggedErrors.add(error);
+    const details = [error.code, error.syscall].filter(Boolean).join(' ');
+    console.error(ts() + ' ERROR ' + msg + (details ? ' [' + details + ']' : ''), error.stack || error);
+    if (Array.isArray(error.errors)) {
+        for (const cause of error.errors) console.error((cause && cause.stack) || cause);
+    }
 }
 
 function sleep(ms) {
@@ -213,10 +222,15 @@ function buildHtmlResponse(text, nonce) {
     };
 }
 
+// Older versions wrote PNG bytes under the cover.jpg filename.
+function isPng(buffer) {
+    return buffer.length >= 8 && buffer.toString('hex', 0, 8) === '89504e470d0a1a0a';
+}
+
 function buildImageResponse(buffer) {
     return {
         statusCode: 200,
-        headers: {'Content-Type': 'image/jpeg'},
+        headers: {'Content-Type': isPng(buffer) ? 'image/png' : 'image/jpeg'},
         body: buffer
     };
 }
@@ -995,7 +1009,7 @@ function buildEpubNcx(identifier, outline) {
     ].join('\n');
 }
 
-function buildEpubOpf(identifier, outline, storyConfig, hasCover) {
+function buildEpubOpf(identifier, outline, storyConfig, coverFormat) {
     const title = outline.title || storyConfig.title || 'Story';
     const author = storyConfig.author || '';
     const lang = (storyConfig.language || 'en').split(/[_-]/)[0] || 'en';
@@ -1010,7 +1024,8 @@ function buildEpubOpf(identifier, outline, storyConfig, hasCover) {
         const i = idx + 1;
         return '    <itemref idref="ch' + i + '" />';
     }).join('\n');
-    const coverItem = hasCover ? '    <item id="cover-image" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image" />' : '';
+    const coverItem = coverFormat ? '    <item id="cover-image" href="images/' + coverFormat.name +
+        '" media-type="' + coverFormat.mime + '" properties="cover-image" />' : '';
     return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0" xml:lang="' + xmlEscape(lang) + '">',
@@ -1113,11 +1128,15 @@ async function ensureEpub(slug, paths, outline, storyConfig) {
         await fs.promises.writeFile(path.join(oebpsDir, 'nav.xhtml'), navXhtml);
         const tocNcx = buildEpubNcx(identifier, outline);
         await fs.promises.writeFile(path.join(oebpsDir, 'toc.ncx'), tocNcx);
-        const opf = buildEpubOpf(identifier, outline, storyConfig, !!hasCover);
+        const coverData = hasCover ? await fs.promises.readFile(coverRes.path) : null;
+        const coverFormat = coverData && (isPng(coverData)
+            ? {name: 'cover.png', mime: 'image/png'}
+            : {name: 'cover.jpg', mime: 'image/jpeg'});
+        const opf = buildEpubOpf(identifier, outline, storyConfig, coverFormat);
         await fs.promises.writeFile(path.join(oebpsDir, 'content.opf'), opf);
 
         if (hasCover) {
-            await fs.promises.copyFile(coverRes.path, path.join(imagesDir, 'cover.jpg'));
+            await fs.promises.writeFile(path.join(imagesDir, coverFormat.name), coverData);
         }
 
         await runZip(['-X0', paths.epubFile, 'mimetype'], paths.epubDir);
@@ -1135,6 +1154,7 @@ async function ensureEpub(slug, paths, outline, storyConfig) {
 async function ensureCover(slug, paths, storyConfig, outline) {
     const exists = await fileExists(paths.cover);
     if (exists) return {status: 'ready', path: paths.cover};
+    const started = Date.now();
     const key = 'cover:' + slug;
     const locked = acquireLock(key);
     if (!locked) return {status: 'pending'};
@@ -1159,7 +1179,7 @@ async function ensureCover(slug, paths, storyConfig, outline) {
         logInfo('Finished cover for story ' + slug);
         return {status: 'ready', path: paths.cover};
     } catch (e) {
-        logError('Failed generating cover for story ' + slug, e);
+        logError('Failed generating cover for story ' + slug + ' after ' + (Date.now() - started) + ' ms', e);
         throw e;
     } finally {
         releaseLock(key);
@@ -1222,8 +1242,7 @@ async function serveCoverImage(slug, serverConfig) {
     const storyConfig = normalizeStoryConfig(storyConfRaw, serverConfig);
     storyConfig.slug = slug;
     storyConfig.storiesDir = baseDir;
-    const outline = await loadOutline(paths);
-    const coverRes = await ensureCover(slug, paths, storyConfig, outline);
+    const coverRes = await ensureCover(slug, paths, storyConfig);
     if (coverRes.status === 'pending') return buildGenerating('cover');
     const buf = await fs.promises.readFile(paths.cover);
     return buildImageResponse(buf);
@@ -1467,6 +1486,7 @@ async function listStories(baseDir) {
             title: conf.title || slug,
             language: conf.language || '',
             idea: conf.storyIdea || conf.storyPrompt || '',
+            coverReady: await fileExists(p.cover),
             outlineReady: outlineReady
         });
     }
@@ -1480,8 +1500,13 @@ function buildStoryListHtml(stories) {
     } else {
         for (var i = 0; i < stories.length; i++) {
             var s = stories[i];
+            // Only request existing artwork. A missing cover would start billable generation.
+            const thumbnail = s.coverReady
+                ? '<img loading="lazy" width="112" height="112" class="float-end rounded ms-3 mb-2" alt="" src="/stories/' +
+                    xmlEscape(s.slug) + '/cover.jpg">'
+                : '';
             cards += '<div class="card card-soft mb-3" style="background-color:#fffaf5;">' +
-                '<div class="card-body">' +
+                '<div class="card-body">' + thumbnail +
                 '<div class="d-flex justify-content-between flex-wrap align-items-start mb-2">' +
                 '<div><h2 class="h5 mb-1">' + xmlEscape(s.title) + '</h2>' +
                 '<div class="text-muted small">Slug: ' + xmlEscape(s.slug) + ' • Language: ' + xmlEscape(s.language) + '</div></div>' +
@@ -1607,6 +1632,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
 }
 
 module.exports = {
+    logError,
     serveOutline,
     serveChapterMarkdown,
     serveChapterAudio,
