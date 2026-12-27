@@ -214,7 +214,7 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
         if (prev.details) prevUser += `\nDetails: ${prev.details}`;
         messages.push({role: 'user', content: prevUser});
         if (prev.chapterText) {
-            messages.push({role: 'assistant', content: prev.chapterText});
+            messages.push({role: 'assistant', content: normalizeChapterBody(prev.chapterText, prev.title, prev.description)});
         }
     }
 
@@ -228,7 +228,7 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
     const response = await callOpenAI(apiKey, messages, {
         model: model || defaultmodel
     });
-    return (response || '').trim();
+    return normalizeChapterBody(response || '', chapterInfo.title, chapterInfo.description);
 }
 
 /**

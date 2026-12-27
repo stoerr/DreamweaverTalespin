@@ -69,6 +69,14 @@ function performRequest(path, payload, expectBinary, extraHeaders) {
             });
         });
 
+        // Bound the entire call, including connection setup and the response body.
+        const deadline = setTimeout(() => {
+            const error = new Error(path + ' timed out after five minutes');
+            error.code = 'ETIMEDOUT';
+            reject(error);
+            req.destroy(error);
+        }, 300000);
+        req.once('close', () => clearTimeout(deadline));
         req.on('error', reject);
         req.write(data);
         req.end();

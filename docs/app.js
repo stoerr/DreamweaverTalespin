@@ -2412,7 +2412,9 @@ function applyImportedStoryData(payload) {
         const linkedIndex = outline.length ? null : chapterIndexFromAnchor();
         invalidateStoryPlayback();
         resetChapterAudioDownload();
-        outline = importedStory.outline;
+        outline = importedStory.outline.map(ch => ch.chapterText ? {
+            ...ch, chapterText: normalizeChapterBody(ch.chapterText, ch.title, ch.description)
+        } : ch);
         storyTitle = importedStory.storyTitle || null;
         storySubtitle = importedStory.storySubtitle || null;
         storyDescription = importedStory.storyDescription || null;

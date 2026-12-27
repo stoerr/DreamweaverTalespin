@@ -49,6 +49,7 @@ function loadServerConfig() {
     const cfg = Object.assign({}, defaults, parsed);
     if (cfg.port) cfg.port = parseInt(cfg.port, 10);
     if (cfg.temperature !== undefined) cfg.temperature = parseFloat(cfg.temperature);
+    cfg.baseUrl = cfg.baseUrl || cfg.url || 'http://localhost:' + cfg.port;
     if (cfg.storiesDir) cfg.storiesDir = path.resolve(cfg.storiesDir);
     if (fs.existsSync(faviconPath)) cfg.faviconPath = faviconPath;
 
