@@ -4,7 +4,7 @@ DreamweaverTalespin story server
 Requirements
 ------------
 - Node.js 22 or newer (no npm install needed). Check: node --version
-- Install ffmpeg for MP3 generation and zip for archives and EPUBs on PATH.
+- Install ffmpeg for MP3 generation and character sheets, and zip for archives and EPUBs. Both must be on PATH. Character sheet captions require ffmpeg with drawtext and Fontconfig and an installed sans-serif font.
 - An OpenAI API key (OPENAI_API_KEY) to generate outlines, chapters and audio.
   Without it the server still starts, but any request that needs generation
   fails with "Missing OPENAI_API_KEY environment variable" (see the log).
