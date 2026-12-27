@@ -149,6 +149,7 @@ Responses:
 • The filename uses ASCII letters and digits, with a 1-based outline number and the character name. 200 when the sheet exists, 202 while artwork generation is running, or 404 when no sheet or active artwork job exists. Numeric URLs still serve saved portrait sheets.
 • New sheets are generated in landscape format, scaled to 768 × 512, and captioned with the name from the outline. When a saved portrait sheet is available, the server uses it as a reference for the landscape version.
 • Each character has a regeneration button. POST /stories/{slug}/characters/{filename}/generation with X-Story-Action set to regenerate-character-sheet starts or joins a background job and returns 202 plus the current sheet version. GET on the same route returns 202 while work is pending and 200 with the available version (or null) when idle. The old image stays visible until a replacement has loaded.
+• The regeneration request accepts an optional JSON body with a `changes` string of up to 2,000 characters. The current sheet is used as the image reference. If a sheet job is already running, a request with changes returns 409 and the page keeps the unsent text for a retry.
 • For a new cover, the server first generates the missing sheets and then gives all of them to the image model as visual references alongside the cover prompt. For more than 16 characters, FFmpeg groups the sheets into reference grids for the image API. If a sheet fails, a later story-page request can retry it while reusing the completed sheets.
 
 ⸻

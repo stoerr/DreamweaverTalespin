@@ -105,6 +105,7 @@ function parseOutline(text) {
 }
 
 const NAMED_CHARACTER_SHEET = /^character([0-9]{3,16})[A-Z][A-Za-z0-9]{0,123}\.jpg$/;
+const MAX_CHARACTER_SHEET_CHANGES = 2000;
 
 function characterSheetFilename(index, name) {
     const slug = name.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss')
@@ -976,7 +977,7 @@ function characterSheetJobKey(slug, filename) {
     return 'character-sheet:' + slug + ':' + filename;
 }
 
-async function ensureCharacterSheet(slug, paths, storyConfig, outline, character, number, regenerate = false) {
+async function ensureCharacterSheet(slug, paths, storyConfig, outline, character, number, {regenerate = false, changes = ''} = {}) {
     const filename = characterSheetFilename(number, character.name);
     const file = path.join(paths.charactersDir, filename);
     if (!regenerate && await fileExists(file)) return;
@@ -984,18 +985,20 @@ async function ensureCharacterSheet(slug, paths, storyConfig, outline, character
         if (!regenerate && await fileExists(file)) return;
         await ensureDir(paths.charactersDir);
         const name = character.name || 'Character ' + number;
-        const legacyFile = paths.legacyCharacterSheet(number);
-        const references = await fileExists(legacyFile) ? [await fs.promises.readFile(legacyFile)] : [];
+        const currentSheet = regenerate && await fileExists(file);
+        const referenceFile = currentSheet ? file : paths.legacyCharacterSheet(number);
+        const references = (currentSheet || await fileExists(referenceFile)) ? [await fs.promises.readFile(referenceFile)] : [];
         const prompt = [
             'Create a landscape character design sheet for a book illustration in warm pastel colors with a gentle style.',
             'Arrange a full-body front view, a full-body three-quarter view and a face close-up side by side on a neutral backdrop.',
             'Leave the bottom 12 percent of the image clear for a caption to be added later.',
             'Keep identifying features, proportions, clothing, and colors consistent in each view. No text or other characters.',
-            ...(references.length ? ['Preserve the character design from the attached portrait sheet. Rearrange the views for this landscape layout.'] : []),
+            ...(references.length ? ['Use the attached sheet as the visual reference. Preserve the character’s appearance and visual style except where the requested changes specify otherwise.'] : []),
             'Story: ' + (outline.title || storyConfig.title || slug),
             'Story context: ' + (outline.description || ''),
             'Character: ' + name,
-            'Description: ' + character.description
+            'Description: ' + character.description,
+            ...(changes ? ['Apply the following requested visual changes consistently across the views. These changes take precedence over the existing visual details:', changes] : [])
         ].join('\n');
         logInfo('Generating character sheet ' + number + ' for story ' + slug);
         const image = await generateImage(prompt, {model: storyConfig.imageModel, size: '1536x1024', references});
@@ -1174,7 +1177,7 @@ async function serveCoverGeneration(slug, serverConfig, method) {
     return buildImageGenerationResponse(version, regenerate);
 }
 
-async function serveCharacterSheetGeneration(slug, filename, serverConfig, method) {
+async function serveCharacterSheetGeneration(slug, filename, serverConfig, method, changes = '') {
     const number = Number(NAMED_CHARACTER_SHEET.exec(filename)?.[1]);
     if (!Number.isSafeInteger(number) || number < 1) return buildMissing();
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
@@ -1192,8 +1195,11 @@ async function serveCharacterSheetGeneration(slug, filename, serverConfig, metho
     const character = storyCharacters(outline)[number - 1];
     if (!storyConfRaw || !character || filename !== characterSheetFilename(number, character.name)) return buildMissing();
     const version = await getImageVersion(file);
-    if (!jobs.has(characterSheetJobKey(slug, filename))) {
-        ensureCharacterSheet(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, character, number, true)
+    if (jobs.has(characterSheetJobKey(slug, filename))) {
+        if (changes) return buildConflict('Character sheet generation in progress');
+    } else {
+        ensureCharacterSheet(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, character, number,
+            {regenerate: true, changes})
             .catch(() => {}); // The generation job logs failures.
     }
     return buildImageGenerationResponse(version, true);
@@ -1296,12 +1302,16 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
         const previewVersion = character.version || character.portraitVersion;
         const previewUrl = character.version ? sheetUrl : '/stories/' + safeSlug + '/characters/' + (index + 1) + '.jpg';
         const source = previewVersion ? ' src="' + previewUrl + '?v=' + previewVersion + '"' : '';
+        const changesId = 'character-sheet-changes-' + (index + 1);
         return '<div class="character-card p-3 mb-2 rounded" data-image-generation="' + sheetUrl + '/generation"' +
             ' data-image-path="' + sheetUrl + '" data-image-kind="character sheet" data-action="regenerate-character-sheet">' +
             '<div><button class="artwork-zoom character-sheet rounded" type="button" aria-label="Enlarge character sheet for ' + name + '"' +
             (previewVersion ? '' : ' hidden') + '><img' + source + ' alt="Character sheet for ' + name + '"></button></div>' +
             '<div><strong>' + name + '</strong> ' + xmlEscape(character.description) +
-            '<div class="mt-2"><button class="btn btn-pastel btn-sm" type="button" disabled data-regenerate-image data-version="' +
+            '<div class="mt-2"><label class="form-label small mb-1" for="' + changesId + '">Changes to the image (optional)</label>' +
+            '<textarea id="' + changesId + '" class="form-control form-control-sm mb-2" rows="2" maxlength="' +
+            MAX_CHARACTER_SHEET_CHANGES + '" data-image-changes></textarea>' +
+            '<button class="btn btn-pastel btn-sm" type="button" disabled data-regenerate-image data-version="' +
             (character.version || '') + '" aria-label="Regenerate character sheet for ' + name + '">Regenerate character sheet</button>' +
             '<p class="text-muted small mb-0" role="status">' + (character.version ? '' : 'Generating character sheet…') + '</p></div></div></div>';
     }).join('') : '';
@@ -1406,8 +1416,10 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
             const preview = container.querySelector('.artwork-zoom');
             const image = preview.querySelector('img');
             const status = container.querySelector('[role="status"]');
+            const changes = container.querySelector('[data-image-changes]');
             const {imageGeneration, imagePath, imageKind, action} = container.dataset;
             let displayedVersion = regenerate.dataset.version || null;
+            let submittedChanges;
 
             async function pollImage(previousVersion, waitingForImage = false) {
                 try {
@@ -1433,6 +1445,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
                         status.textContent = 'Could not generate the ' + imageKind + '. Try again.';
                     } else {
                         status.textContent = version ? '' : 'No ' + imageKind + ' available.';
+                        if (waitingForImage && version && changes && changes.value === submittedChanges) changes.value = '';
                     }
                 } catch (error) {
                     status.textContent = 'Could not load the ' + imageKind + '. Try again.';
@@ -1444,12 +1457,24 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, baseUrl
                 regenerate.disabled = true;
                 status.textContent = 'Generating ' + imageKind + '…';
                 try {
-                    const response = await fetch(imageGeneration, {
+                    const options = {
                         method: 'POST',
                         headers: {'X-Story-Action': action}
-                    });
+                    };
+                    const draft = changes?.value;
+                    if (draft?.trim()) {
+                        options.headers['Content-Type'] = 'application/json';
+                        options.body = JSON.stringify({changes: draft.trim()});
+                    }
+                    const response = await fetch(imageGeneration, options);
+                    if (response.status === 409) {
+                        status.textContent = 'A character sheet is already being generated. Your changes are still in the field.';
+                        regenerate.disabled = false;
+                        return;
+                    }
                     if (response.status !== 202) throw new Error('Image generation was not accepted');
                     const {version} = await response.json();
+                    submittedChanges = draft;
                     await pollImage(version, true);
                 } catch (error) {
                     status.textContent = 'Could not start ' + imageKind + ' generation. Try again.';
@@ -1744,6 +1769,7 @@ module.exports = {
     serveCoverGeneration,
     serveCharacterSheet,
     serveCharacterSheetGeneration,
+    MAX_CHARACTER_SHEET_CHANGES,
     serveStoryIndex,
     serveChapterHtml,
     serveStoryList,
