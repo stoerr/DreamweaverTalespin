@@ -958,10 +958,20 @@ async function ensureCover(slug, paths, storyConfig, outline) {
             'Title: ' + (outline.title || storyConfig.title || slug),
             'Subtitle: ' + (outline.subtitle || ''),
             'Description: ' + (outline.description || '')
-        ].join('\n');
-        const prompt = 'Cover art for a book, warm pastel colors, gentle illustration, no text.' +
-            'Create the image for the book, not an image of the book itself.' +
-            'Use an appropriate image for the following story info:\n' + meta;
+        ];
+        const characters = Array.isArray(outline.characters) ? outline.characters : [];
+        const characterDescriptions = characters.map(character => {
+            const name = typeof character?.name === 'string' ? character.name.trim() : '';
+            const description = typeof character?.description === 'string' ? character.description.trim() : '';
+            return [name, description].filter(Boolean).join(': ');
+        }).filter(Boolean);
+        if (characterDescriptions.length) {
+            meta.push('Characters (follow these descriptions for any characters you depict):');
+            meta.push(...characterDescriptions.map(character => '- ' + character));
+        }
+        const prompt = 'Cover art for a book, warm pastel colors, gentle illustration, no text. ' +
+            'Create the image for the book, not an image of the book itself. ' +
+            'Use an appropriate image for the following story info:\n' + meta.join('\n');
         logInfo('Generating cover for story ' + slug);
         const img = await generateImage(prompt, {model: storyConfig.imageModel || DEFAULT_IMAGE_MODEL, size: '1024x1024'});
         await writeFileAtomic(paths.cover, img);
