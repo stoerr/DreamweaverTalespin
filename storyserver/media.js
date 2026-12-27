@@ -34,6 +34,29 @@ async function runTool(command, args, cwd) {
     await execFile(command, args, {cwd, timeout: 300000, killSignal: 'SIGKILL'});
 }
 
+async function publishCharacterSheet(file, image, name) {
+    const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.character-'));
+    try {
+        const caption = name.replace(/[\u0000\r\n\t]+/g, ' ');
+        const fontSize = Math.max(1, Math.min(28, Math.floor(704 / [...caption].length)));
+        await fs.promises.writeFile(path.join(dir, 'source.jpg'), image);
+        await fs.promises.writeFile(path.join(dir, 'caption.txt'), caption, 'utf8');
+        const filters = [
+            'scale=768:512:flags=lanczos',
+            'drawbox=x=0:y=454:w=768:h=58:color=0xf8f2e8:t=fill',
+            'drawtext=textfile=caption.txt:expansion=none:fontcolor=0x242630:fontsize=' + fontSize +
+                ':x=(w-tw)/2:y=454+(58-th)/2'
+        ];
+        await runTool('ffmpeg', [
+            '-nostdin', '-loglevel', 'error', '-i', 'source.jpg', '-vf', filters.join(','),
+            '-frames:v', '1', '-q:v', '2', '-update', '1', 'sheet.jpg'
+        ], dir);
+        await fs.promises.rename(path.join(dir, 'sheet.jpg'), file);
+    } finally {
+        await fs.promises.rm(dir, {recursive: true, force: true});
+    }
+}
+
 async function publishMp3(file, parts, index, config, cover) {
     const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-'));
     try {
@@ -61,4 +84,4 @@ async function publishMp3(file, parts, index, config, cover) {
     }
 }
 
-module.exports = {playlist, audioResponse, runTool, publishMp3};
+module.exports = {playlist, audioResponse, runTool, publishCharacterSheet, publishMp3};

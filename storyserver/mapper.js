@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, importStoryFromExport} = require('./storygen');
+const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
     if (res.destroyed || res.writableEnded) {
@@ -227,6 +227,25 @@ async function handleRequest(req, res, serverConfig) {
         }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 3 && parts[2] === 'cover.jpg') {
             const result = await serveCoverImage(slug, serverConfig, method);
+            return sendResponse(res, result);
+        }
+        if ((method === 'GET' || method === 'POST') && parts.length === 3 && parts[2] === 'cover-generation') {
+            // Require a custom header so cross-origin forms cannot start a paid image job.
+            if (method === 'POST' && req.headers['x-story-action'] !== 'regenerate-cover') {
+                return sendResponse(res, {statusCode: 403, body: 'Missing cover regeneration header'});
+            }
+            const result = await serveCoverGeneration(slug, serverConfig, method);
+            return sendResponse(res, result);
+        }
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'characters') {
+            const result = await serveCharacterSheet(slug, parts[3], serverConfig, method);
+            return sendResponse(res, result);
+        }
+        if ((method === 'GET' || method === 'POST') && parts.length === 5 && parts[2] === 'characters' && parts[4] === 'generation') {
+            if (method === 'POST' && req.headers['x-story-action'] !== 'regenerate-character-sheet') {
+                return sendResponse(res, {statusCode: 403, body: 'Missing character sheet regeneration header'});
+            }
+            const result = await serveCharacterSheetGeneration(slug, parts[3], serverConfig, method);
             return sendResponse(res, result);
         }
         if (method !== 'GET') return sendResponse(res, {statusCode: 405, body: 'Method not allowed'});

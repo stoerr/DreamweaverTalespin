@@ -10,7 +10,7 @@ Both end with the same run steps (see [Run the server](#run-the-server)).
 ## Requirements
 
 - **Node.js 22 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
-- Install **FFmpeg** for MP3 generation and **zip** for archives and EPUBs. Both must be on the server's PATH. On macOS use `brew install ffmpeg` and the system `zip`.
+- Install **FFmpeg** for MP3 generation and character sheets, and **zip** for archives and EPUBs. Both must be on the server's PATH. Character sheet captions require FFmpeg's `drawtext` filter with Fontconfig and an installed sans-serif font. On macOS use `brew install ffmpeg` and the system `zip`.
 - **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
 - For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
 - For option B only: **curl** and a GitHub token with the `read:packages` scope.

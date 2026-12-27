@@ -43,6 +43,7 @@ Required files and directories:
 • stories/{slug}/audio/{slug}.zip (zip with all mp3s, generated via external zip)
 • RSS is generated dynamically
 • stories/{slug}/cover.jpg (generated cover art from story idea)
+• stories/{slug}/characters/landscape/characterNNNName.jpg (one 768 × 512 JPEG per outline character, with the character name rendered into the image)
 
 {slug} is a short, URL-safe identifier, derived from the title when the story is created and kept stable.
 
@@ -77,7 +78,7 @@ Story-specific endpoints are under /stories/{slug}/….
     • 200 OK + text/html: Generated summary page rendered with Bootstrap (via CDN) in a light pastel style.
     • Shows config.json data, outline (if present), character list, and links to outline.json, feed.rss, and every chapter’s Markdown/HTML/audio paths (even if not yet generated).
     • Includes a “Generate outline” button that calls /stories/{slug}/outline.json; reloads the page when the outline is ready.
-    • If the outline exists and the cover is missing, starts cover generation in the background. The page polls for the cover and displays it as soon as it is ready.
+    • If the outline exists, starts any missing artwork in the background. The page shows each character sheet and the cover as they become available. Click a sheet to enlarge it to fit the window, and click again or press Escape to close it.
 
 2.1 Outline
 • GET /stories/{slug}/outline.json
@@ -139,6 +140,16 @@ Responses:
 • 200 OK + image/jpeg: generated cover art based on the story idea (model set by imageModel, default gpt-image-2.5-flare).
 • 202 Accepted while cover generation is running, with Retry-After. A GET for a missing cover starts generation if the outline exists. A HEAD request only checks availability.
 • 404 Not Found if the story or outline is missing, or a HEAD request finds neither a cover nor an active job.
+
+• The story page can request a new cover via POST /stories/{slug}/cover-generation with the X-Story-Action header set to regenerate-cover. The server returns 202 and the current cover version, then generates the replacement in the background using the character sheets already on disk. A successful job atomically replaces the cover.
+• GET /stories/{slug}/cover-generation returns 202 while cover generation is running and 200 with the available cover version (or null) when idle. The page swaps in the new image once it has loaded.
+
+2.9 Character sheets
+• GET or HEAD /stories/{slug}/characters/characterNNNName.jpg
+• The filename uses ASCII letters and digits, with a 1-based outline number and the character name. 200 when the sheet exists, 202 while artwork generation is running, or 404 when no sheet or active artwork job exists. Numeric URLs still serve saved portrait sheets.
+• New sheets are generated in landscape format, scaled to 768 × 512, and captioned with the name from the outline. When a saved portrait sheet is available, the server uses it as a reference for the landscape version.
+• Each character has a regeneration button. POST /stories/{slug}/characters/{filename}/generation with X-Story-Action set to regenerate-character-sheet starts or joins a background job and returns 202 plus the current sheet version. GET on the same route returns 202 while work is pending and 200 with the available version (or null) when idle. The old image stays visible until a replacement has loaded.
+• For a new cover, the server first generates the missing sheets and then gives all of them to the image model as visual references alongside the cover prompt. For more than 16 characters, FFmpeg groups the sheets into reference grids for the image API. If a sheet fails, a later story-page request can retry it while reusing the completed sheets.
 
 ⸻
 

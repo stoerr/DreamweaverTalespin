@@ -121,7 +121,12 @@ async function generateImage(prompt, opts) {
         size: (opts && opts.size) || '1024x1024',
         output_format: 'jpeg'
     };
-    const response = await performRequest('/v1/images/generations', body, false, null);
+    const references = opts?.references || [];
+    if (references.length) {
+        body.images = references.map(image => ({image_url: 'data:image/jpeg;base64,' + image.toString('base64')}));
+    }
+    const endpoint = references.length ? '/v1/images/edits' : '/v1/images/generations';
+    const response = await performRequest(endpoint, body, false, null);
     const entry = response && response.data && response.data[0];
     const b64 = entry && entry.b64_json;
     if (b64) {
