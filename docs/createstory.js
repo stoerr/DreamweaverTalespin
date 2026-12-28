@@ -4,17 +4,24 @@
 const defaultmodel = "gpt-5.1";
 
 const OUTLINE_SCHEMA_URL = './schemas/story-outline.schema.json';
-let outlineSchemaPromise = null;
+let cachedOutlineSchema = null;
 
-async function loadOutlineSchema() {
-    if (!outlineSchemaPromise) {
-        outlineSchemaPromise = fetch(OUTLINE_SCHEMA_URL)
-            .then(response => {
-                if (!response.ok) throw new Error(`Could not load outline schema: ${response.status}`);
-                return response.json();
-            });
+function checkRequestSignal(signal) {
+    if (signal?.aborted) {
+        throw signal.reason || new DOMException('Request cancelled', 'AbortError');
     }
-    return outlineSchemaPromise;
+}
+
+// Cache only a successfully loaded schema, not a rejected or abandoned promise.
+async function loadOutlineSchema(signal) {
+    checkRequestSignal(signal);
+    if (cachedOutlineSchema) return cachedOutlineSchema;
+    const response = await fetch(OUTLINE_SCHEMA_URL, {signal});
+    if (!response.ok) throw new Error(`Could not load outline schema: ${response.status}`);
+    const schema = await response.json();
+    checkRequestSignal(signal);
+    cachedOutlineSchema = schema;
+    return schema;
 }
 
 
@@ -176,7 +183,7 @@ async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode =
     messages.push({role: 'system', content: systemPrompt + '\n\n' + variation + '\n\n' + langInstr});
     messages.push({role: 'user', content: storyPrompt});
 
-    const outlineSchema = await loadOutlineSchema();
+    const outlineSchema = await loadOutlineSchema(signal);
 
     const responseFormat = {
         type: "json_schema",
@@ -404,6 +411,7 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
     ];
 
     for (let round = 0; round < CHAT_MAX_TOOL_ROUNDS; round++) {
+        checkRequestSignal(opts.signal);
         const body = {
             model: model || defaultmodel,
             // Omitted entirely when there is no system message
@@ -446,6 +454,7 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
         };
 
         const json = await callOpenAIResponses(apiKey, body, {signal: opts.signal});
+        checkRequestSignal(opts.signal);
         const calls = (json.output || []).filter(item => item.type === 'function_call');
         if (calls.length === 0) {
             const text = extractResponsesText(json);
@@ -459,6 +468,7 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
         })));
         // Execute local mutations in order; the API may still return several calls in one response.
         for (const c of calls) {
+            checkRequestSignal(opts.signal);
             let output;
             try {
                 output = opts.onToolCall
@@ -468,6 +478,7 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
                 if (e?.name === 'AbortError') throw e;
                 output = JSON.stringify({error: e?.message || String(e)});
             }
+            checkRequestSignal(opts.signal);
             input.push({type: 'function_call_output', call_id: c.call_id, output: String(output)});
         }
     }
