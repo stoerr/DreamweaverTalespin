@@ -2042,19 +2042,18 @@ function generateChapter(idx, foreground = true, options = {}) {
 
         const selectedModel = (chapterModelSelect && chapterModelSelect.value) || 'gpt-6.2-sol';
         const mode = foreground ? 'foreground' : 'background';
-        logActivity(`📝 Starting chapter generation (${mode}): ${idx + 1}. "${item.title}" with model: ${selectedModel}`);
+        const hasText = chapter => typeof chapter?.chapterText === 'string' && !!chapter.chapterText.trim();
+        const missing = outline.slice(0, idx).filter(chapter => !hasText(chapter)).length;
+        if (missing) logActivity(`📚 Generating ${missing} missing preceding chapter(s) before chapter ${idx + 1}`);
 
         if (foreground && (!activePlayback || activePlayback.chapterIdx === idx)) {
             showMessageInChapterContainer('<div class="d-flex align-items-center"><strong>Generating chapter…</strong><div class="spinner-border ms-3" role="status" aria-hidden="true"></div></div>');
         }
 
+        let currentIdx = idx;
         try {
             const languageCode = getLanguageCode();
-            // Get prior chapters (all chapters before the current index)
-            const priorChapters = outline.slice(0, idx);
             const storyPrompt = (storyPromptInput && storyPromptInput.value || '').trim();
-
-            // Prepare book metadata
             const bookMetadata = {
                 title: storyTitle,
                 subtitle: storySubtitle,
@@ -2062,31 +2061,53 @@ function generateChapter(idx, foreground = true, options = {}) {
                 characters: storyCharacters
             };
 
-            const resp = await window.StoryGenerator.generateChapter(
-                apiKey,
-                item,
-                systemPrompt,
-                priorChapters,
-                storyPrompt,
-                languageCode,
-                bookMetadata,
-                selectedModel,
-                {signal: controller.signal}
-            );
+            // Hold the generation slot for the entire sequence. Even a direct
+            // request for a later chapter must first fill gaps in story order.
+            // Existing predecessors are reused; the requested chapter is generated
+            // (or regenerated) as before. Persist each success independently.
+            let resp;
+            for (currentIdx = 0; currentIdx <= idx; currentIdx++) {
+                if (revision !== storyRevision || outline[idx] !== item || controller.signal.aborted) return;
+                const current = outline[currentIdx];
+                if (!current) throw new Error(`Missing outline entry for chapter ${currentIdx + 1}`);
+                if (currentIdx < idx && hasText(current)) continue;
+                const priorChapters = outline.slice(0, currentIdx);
+                if (priorChapters.some(chapter => !hasText(chapter))) {
+                    throw new Error('A preceding chapter is missing; retry generation');
+                }
+                logActivity(`📝 Starting chapter generation (${mode}): ${currentIdx + 1}. "${current.title}" with model: ${selectedModel}`);
+                resp = await window.StoryGenerator.generateChapter(
+                    apiKey,
+                    current,
+                    systemPrompt,
+                    priorChapters,
+                    storyPrompt,
+                    languageCode,
+                    bookMetadata,
+                    selectedModel,
+                    {signal: controller.signal}
+                );
 
-            if (revision !== storyRevision || outline[idx] !== item) return;
-            item.chapterText = resp;
-
-            if (selectedIndex === idx && (!activePlayback || activePlayback.chapterIdx === idx)) {
-                selectOutlineIndex(idx); // also queues prefetch of the next chapter
+                if (revision !== storyRevision || outline[idx] !== item ||
+                    outline[currentIdx] !== current || controller.signal.aborted) return;
+                if (typeof resp !== 'string' || !resp.trim()) throw new Error('Generated chapter text is empty');
+                // A concurrent story edit must not introduce a gap while the
+                // request is in flight.
+                if (outline.slice(0, currentIdx).some(chapter => !hasText(chapter))) {
+                    throw new Error('A preceding chapter was removed during generation; retry generation');
+                }
+                current.chapterText = resp;
+                if (selectedIndex === currentIdx && (!activePlayback || activePlayback.chapterIdx === currentIdx)) {
+                    selectOutlineIndex(currentIdx); // also queues prefetch of the next chapter
+                }
+                logActivity(`✅ Chapter ${currentIdx + 1} generated successfully (${mode}): "${current.title}"`);
+                saveStoryState();
             }
-            logActivity(`✅ Chapter ${idx + 1} generated successfully (${mode}): "${item.title}"`);
-            saveStoryState(); // Save after successful generation
             return resp;
         } catch (err) {
             if (revision !== storyRevision) return;
             console.error(err);
-            logError(`Chapter ${idx + 1} generation failed (${mode})`, err);
+            logError(`Chapter ${currentIdx + 1} generation failed (${mode})`, err);
             if (foreground && !options.forPlayback && selectedIndex === idx && !activePlayback) {
                 showError('Failed to generate chapter: ' + err.message);
             }

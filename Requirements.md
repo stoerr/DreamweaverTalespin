@@ -5,7 +5,8 @@
 The basic idea of this project is to create stories and read them aloud.
 That will work in two steps.
 First, a general outline of the story is created, with a description for each chapter.
-Second, all the chapters are created, chapter by chapter.
+Second, all the chapters are created in story order. If a later chapter is requested directly, generate any missing
+predecessors first, preserving already generated chapters, and stop if a predecessor fails.
 And third, the chapters will be read aloud, one after each other, while the next chapter is being prepared in the
 background.
 
