@@ -926,8 +926,8 @@ function setupTextareaAutoResize() {
 }
 
 // Chat: the input textarea grows to 5 rows on focus and shrinks to its text length on blur
-let chatBusy = false;
-let chatController = null;
+// The request object is the sole owner of the chat controls and pending reply.
+let activeChatRequest = null;
 
 function fitChatInputToText(area) {
     area.rows = 1;
@@ -980,7 +980,7 @@ function appendChatMessage(role, text, {pending = false} = {}) {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
                 const edited = area.value.trim();
-                if (edited && !chatBusy) sendChat(edited, entry);
+                if (edited && !activeChatRequest) sendChat(edited, entry);
             }
         });
         entry.textEl = area;
@@ -1007,8 +1007,8 @@ function appendChatMessage(role, text, {pending = false} = {}) {
 }
 
 // Enables or disables the chat controls while a request is pending
-function setChatBusy(busy) {
-    chatBusy = busy;
+function updateChatControls() {
+    const busy = activeChatRequest !== null;
     const input = document.getElementById('chat-input');
     if (input) input.disabled = busy;
     const submitBtn = document.getElementById('chat-submit');
@@ -1020,18 +1020,33 @@ function setChatBusy(busy) {
     document.querySelectorAll('#chat-log textarea').forEach(area => { area.disabled = busy; });
 }
 
+// Detach immediately rather than waiting for the network promise to settle.
+// A cancelled request can no longer update the UI or call story tools.
+function cancelChatRequest() {
+    const request = activeChatRequest;
+    activeChatRequest = null;
+    updateChatControls();
+    request?.controller.abort();
+    return request;
+}
+
+function abortChatRequest() {
+    const request = cancelChatRequest();
+    if (!request) return;
+    finishChatMessage(request.pendingReply, 'Aborted');
+    logActivity('💬 Chat request aborted');
+    document.getElementById('chat-input')?.focus();
+}
+
 // A story change must also discard chat messages and invalidate outstanding tool calls.
 function resetStoryChat() {
-    const controller = chatController;
-    chatController = null;
-    controller?.abort();
+    cancelChatRequest();
     document.getElementById('chat-log')?.replaceChildren();
     const input = document.getElementById('chat-input');
     if (input) {
         input.value = '';
         input.rows = 1;
     }
-    setChatBusy(false);
 }
 
 // Replaces the pending assistant message's spinner with the final text
@@ -1133,10 +1148,9 @@ function handleChatToolCall(name, argsJson, includeChapterTexts) {
 function setupChat() {
     const form = document.getElementById('chat-form');
     const input = document.getElementById('chat-input');
-    const submitBtn = document.getElementById('chat-submit');
     const abortBtn = document.getElementById('chat-abort');
-    const includeTextsBox = document.getElementById('chat-include-texts');
     if (!form || !input) return;
+    updateChatControls();
 
     input.addEventListener('focus', () => {
         input.rows = 5;
@@ -1152,12 +1166,10 @@ function setupChat() {
         }
     });
 
-    abortBtn?.addEventListener('click', () => {
-        chatController?.abort();
-    });
+    abortBtn?.addEventListener('click', abortChatRequest);
 
     document.getElementById('chat-clear')?.addEventListener('click', () => {
-        if (chatBusy) return;
+        if (activeChatRequest) return;
         const log = document.getElementById('chat-log');
         if (log) log.innerHTML = '';
         logActivity('💬 Chat cleared');
@@ -1166,7 +1178,7 @@ function setupChat() {
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         const message = input.value.trim();
-        if (!message || chatBusy) return;
+        if (!message || activeChatRequest) return;
         sendChat(message, null);
     });
 }
@@ -1174,6 +1186,7 @@ function setupChat() {
 // Sends one stateless chat request. With existingEntry (an edited user message), the
 // messages after it are discarded first; otherwise a new user message is appended.
 async function sendChat(message, existingEntry) {
+    if (activeChatRequest) return;
     const input = document.getElementById('chat-input');
     const includeTextsBox = document.getElementById('chat-include-texts');
 
@@ -1202,8 +1215,9 @@ async function sendChat(message, existingEntry) {
 
     const includeChapterTexts = !!includeTextsBox?.checked;
     const controller = new AbortController();
-    chatController = controller;
-    setChatBusy(true);
+    const request = {controller, pendingReply};
+    activeChatRequest = request;
+    updateChatControls();
     logActivity('💬 Sending chat message');
 
     try {
@@ -1219,18 +1233,18 @@ async function sendChat(message, existingEntry) {
                 includeChapterTexts,
                 onToolCall: (name, argsJson) => {
                     // Aborting fetch alone cannot prevent an already received tool call.
-                    if (chatController !== controller || controller.signal.aborted) {
+                    if (activeChatRequest !== request || controller.signal.aborted) {
                         throw new DOMException('Chat cancelled', 'AbortError');
                     }
                     return handleChatToolCall(name, argsJson, includeChapterTexts);
                 },
             }
         );
-        if (chatController !== controller) return;
+        if (activeChatRequest !== request) return;
         finishChatMessage(pendingReply, reply);
         logActivity('💬 Chat reply received');
     } catch (e) {
-        if (chatController !== controller) return;
+        if (activeChatRequest !== request) return;
         if (e?.name === 'AbortError') {
             finishChatMessage(pendingReply, 'Aborted');
             logActivity('💬 Chat request aborted');
@@ -1239,9 +1253,9 @@ async function sendChat(message, existingEntry) {
             logError('Chat request failed', e);
         }
     } finally {
-        if (chatController === controller) {
-            chatController = null;
-            setChatBusy(false);
+        if (activeChatRequest === request) {
+            activeChatRequest = null;
+            updateChatControls();
         }
     }
 }
@@ -2166,7 +2180,14 @@ transferForm.addEventListener('submit', async event => {
     transferStatus.textContent = loading ? 'Loading story…' : 'Uploading story…';
     logActivity(loading ? '📥 Loading story from server' : '📤 Transferring story to server');
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60000);
+    let timeout;
+    // Do not rely on fetch (or response.json()) settling when its signal is aborted.
+    const deadline = new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+            reject(new DOMException('Story transfer timed out', 'TimeoutError'));
+            controller.abort();
+        }, 60000);
+    });
     try {
         const headers = {};
         if (transferKey.value) headers['X-Story-Import-Token'] = transferKey.value;
@@ -2182,7 +2203,10 @@ transferForm.addEventListener('submit', async event => {
             headers['Content-Type'] = 'application/json';
             options.body = JSON.stringify(buildStoryExportPayload());
         }
-        const response = await fetch(loading ? endpoint + '/export.json' : endpoint, options);
+        const response = await Promise.race([
+            fetch(loading ? endpoint + '/export.json' : endpoint, options),
+            deadline
+        ]);
         if (!response.ok) {
             let message = (loading ? 'Load' : 'Upload') + ' failed (HTTP ' + response.status + ').';
             if (response.status === 401) message = 'The server rejected the key.';
@@ -2193,7 +2217,7 @@ transferForm.addEventListener('submit', async event => {
             return;
         }
         if (loading) {
-            const payload = await response.json().catch(() => null);
+            const payload = await Promise.race([response.json().catch(() => null), deadline]);
             if (!isServerStoryExport(payload)) {
                 transferStatus.textContent = 'The server did not return valid story data.';
                 return;
@@ -2208,8 +2232,11 @@ transferForm.addEventListener('submit', async event => {
         transferLink.hidden = false;
         logActivity('✅ Story uploaded to server');
     } catch (error) {
-        const message = loading ? 'Could not load the story. Check the URL, network and server CORS configuration.'
-            : 'Could not confirm upload. Check the URL, network and server CORS configuration. The server may already have received the story.';
+        const message = error?.name === 'TimeoutError'
+            ? (loading ? 'Loading the story timed out. Please try again.'
+                : 'Upload timed out. The server may already have received the story; check before retrying.')
+            : (loading ? 'Could not load the story. Check the URL, network and server CORS configuration.'
+                : 'Could not confirm upload. Check the URL, network and server CORS configuration. The server may already have received the story.');
         transferStatus.textContent = message;
         logActivity('❌ Story transfer: ' + message);
     } finally {
