@@ -32,7 +32,8 @@ background.
   the same chapter and the saved paragraph. Continue starts that paragraph again after stopping, reloading or a playback
   error. While paused, Continue restarts the currently highlighted paragraph; Resume continues the existing audio at
   the paused position. Play starts the selected chapter from its beginning.
-- During playback (including pause), Previous/Next paragraph jump between the highlighted paragraphs and preserve
+- In the single-column mobile layout, remove decorative side gutters and use nearly the full viewport width for content.
+- During playback (including pause), Previous/Next paragraph (arrow-only colored buttons) jump between the highlighted paragraphs and preserve
   the pause state. Next also goes to the first paragraph of the next chapter; Previous can go to the last paragraph
   of the preceding generated chapter.
 - A vertical two-finger swipe snaps the page to the closest title bar or visible current yellow paragraph in that
@@ -44,6 +45,8 @@ background.
   user by `prompt`. It should not be shown in the UI.
 - Log outgoing OpenAI API requests in the Activity Log (including Realtime WebSocket events). Preserve the JSON structure
   but shorten string values longer than 80 characters in the middle with `...`. Do not log credentials or change the request.
+- For Realtime narration, synthesize one paragraph at a time (splitting long paragraphs if necessary), buffer and check
+  each response for excess repetition/duration before playback, and limit retries. Do not remove intentional repeated text.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

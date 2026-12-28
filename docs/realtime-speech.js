@@ -19,27 +19,61 @@
 
     function splitText(text, start = 0) {
         const chunks = [];
-        while (start < text.length) {
-            let end = Math.min(start + MAX_TEXT_LENGTH, text.length);
-            if (end < text.length) {
-                // Prefer paragraph, sentence, line, then word boundaries. Avoid
-                // very short chunks and never split a UTF-16 surrogate pair.
-                const window = text.slice(start, end);
-                for (const pattern of [/\n\s*\n/g, /[.!?…]["”’»)]*\s+/gu, /\n/g, /\s+/g]) {
-                    let boundary = 0;
-                    for (const match of window.matchAll(pattern)) boundary = match.index + match[0].length;
-                    if (boundary >= MAX_TEXT_LENGTH / 2) {
-                        end = start + boundary;
-                        break;
+        // Never put multiple paragraphs in the same model response: a repeated
+        // line in a dialogue is an independent occurrence, not a pattern to continue.
+        const separators = /\r?\n(?:\s*\r?\n)+/g;
+        separators.lastIndex = start;
+        let match;
+        function appendParagraph(limit) {
+            while (start < limit) {
+                let end = Math.min(start + MAX_TEXT_LENGTH, limit);
+                if (end < limit) {
+                    const window = text.slice(start, end);
+                    for (const pattern of [/[.!?…]["”’»)]*\s+/gu, /\n/g, /\s+/g]) {
+                        let boundary = 0;
+                        for (const match of window.matchAll(pattern)) boundary = match.index + match[0].length;
+                        if (boundary >= MAX_TEXT_LENGTH / 2) {
+                            end = start + boundary;
+                            break;
+                        }
                     }
+                    if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
                 }
-                if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+                const value = text.slice(start, end);
+                if (value.trim()) chunks.push({start, end, text: value});
+                start = end;
             }
-            const value = text.slice(start, end);
-            if (value.trim()) chunks.push({start, end, text: value});
-            start = end;
         }
+        while ((match = separators.exec(text)) !== null) {
+            appendParagraph(match.index);
+            start = match.index + match[0].length;
+        }
+        appendParagraph(text.length);
         return chunks;
+    }
+
+    // Ignore punctuation, casing and spacing differences in the model's audio
+    // transcript. Do not require verbatim text (e.g. spoken numbers may expand).
+    function comparableText(text) {
+        return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+    }
+
+    function checkTranscript(pending) {
+        const expected = pending.expected;
+        const spoken = comparableText(Array.from(pending.transcripts.values()).join(' '));
+        if (!expected) return;
+        // Exact repetition of the FULL input is unambiguously extra, even when
+        // there are intentional repeated words or lines inside the source.
+        if (spoken.startsWith(expected + expected) ||
+            spoken.length > Math.max(expected.length * 2, expected.length + 24)) {
+            throw new Error('Realtime narration repeated or exceeded the requested text');
+        }
+    }
+
+    // Generous limit to allow dramatic delivery, but bound continuous audio
+    // even if transcript events are missing or never advance.
+    function audioLimitSeconds(text) {
+        return Math.max(12, 10 + Array.from(text.trim()).length * 0.4);
     }
 
     async function createSecret(apiKey, model, signal) {
@@ -112,21 +146,48 @@
                             clearTimeout(this.timer);
                             this.resolveReady();
                             break;
+                        case 'response.created':
+                            if (this.pending) this.pending.responseId = event.response?.id;
+                            break;
+                        case 'response.output_audio_transcript.delta':
+                        case 'response.output_audio_transcript.done': {
+                            const pending = this.pending;
+                            if (!pending || (pending.responseId && event.response_id !== pending.responseId)) break;
+                            const key = event.item_id + ':' + event.content_index;
+                            if (event.type.endsWith('.done')) {
+                                if (typeof event.transcript === 'string') pending.transcripts.set(key, event.transcript);
+                            } else if (typeof event.delta === 'string') {
+                                pending.transcripts.set(key, (pending.transcripts.get(key) || '') + event.delta);
+                            }
+                            checkTranscript(pending);
+                            break;
+                        }
                         case 'response.output_audio.delta': {
-                            if (!this.pending) break;
+                            if (!this.pending || (this.pending.responseId && event.response_id !== this.pending.responseId)) break;
                             const bytes = Uint8Array.from(atob(event.delta), char => char.charCodeAt(0));
                             this.pending.bytes += bytes.length;
+                            if (this.pending.bytes > this.pending.maxBytes) throw new Error('Realtime narration exceeded the audio duration limit');
                             this.resetTimeout();
                             this.pending.onAudio(bytes);
                             break;
                         }
                         case 'response.done': {
-                            if (!this.pending) break;
+                            if (!this.pending || (this.pending.responseId && event.response?.id !== this.pending.responseId)) break;
                             if (event.response?.status !== 'completed') {
                                 throw new Error('Realtime response did not complete: ' + JSON.stringify(event.response?.status_details || event.response?.status));
                             }
                             if (!this.pending.bytes || this.pending.bytes % 2 !== 0) throw new Error('No valid PCM audio was produced');
+                            // The final response also carries transcripts, even if a delta was missed.
+                            for (const item of event.response?.output || []) {
+                                for (const [index, content] of (item.content || []).entries()) {
+                                    if (typeof content.transcript === 'string') {
+                                        this.pending.transcripts.set(item.id + ':' + index, content.transcript);
+                                    }
+                                }
+                            }
+                            checkTranscript(this.pending);
                             clearTimeout(this.timer);
+                            clearTimeout(this.responseTimer);
                             const pending = this.pending;
                             this.pending = null;
                             pending.resolve();
@@ -160,8 +221,13 @@
             if (this.closed) throw new Error('Realtime connection closed');
             if (this.pending) throw new Error('Realtime response already in progress');
             return new Promise((resolve, reject) => {
-                this.pending = {resolve, reject, onAudio, bytes: 0};
+                const maxSeconds = audioLimitSeconds(text);
+                this.pending = {resolve, reject, onAudio, bytes: 0, expected: comparableText(text),
+                    transcripts: new Map(), responseId: null, maxBytes: maxSeconds * SAMPLE_RATE * 2};
                 this.resetTimeout();
+                // Unlike the idle timeout, this deadline cannot be extended by deltas.
+                this.responseTimer = setTimeout(() => this.close(new Error('Realtime narration exceeded the response deadline')),
+                    Math.max(60, maxSeconds * 2 + 30) * 1000);
                 try {
                     this.send({
                         type: 'response.create',
@@ -181,6 +247,7 @@
             if (this.closed) return;
             this.closed = true;
             clearTimeout(this.timer);
+            clearTimeout(this.responseTimer);
             this.signal.removeEventListener('abort', this.onAbort);
             this.rejectReady(error);
             this.pending?.reject(error);
