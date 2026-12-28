@@ -3299,9 +3299,11 @@ async function speakBrowserChunk(session, synth, voice, chunk) {
     try {
         await new Promise((resolve, reject) => {
             let settled = false;
+            let watchdog;
             const finish = error => {
                 if (settled) return;
                 settled = true;
+                clearInterval(watchdog);
                 session.signal.removeEventListener('abort', abort);
                 utterance.onend = utterance.onerror = utterance.onboundary = null;
                 if (error) reject(error);
@@ -3315,6 +3317,17 @@ async function speakBrowserChunk(session, synth, voice, chunk) {
             };
             session.signal.addEventListener('abort', abort, {once: true});
             let lastSaveTime = Date.now();
+            // The browser engine can fail to emit onend (or get stuck speaking).
+            // Count only non-paused time and stop rather than repeat a stuck utterance.
+            const maxActiveMs = Math.max(20, 15 + Array.from(chunk.text).length * 0.5) * 1000;
+            let activeMs = 0;
+            let lastTick = performance.now();
+            watchdog = setInterval(() => {
+                const now = performance.now();
+                if (!session.paused) activeMs += now - lastTick;
+                lastTick = now;
+                if (activeMs > maxActiveMs) finish(new PlaybackUnavailableError('Browser speech exceeded the utterance duration limit'));
+            }, 1000);
             utterance.onboundary = event => {
                 if (!session.isCurrent() || session.utterance !== utterance) return;
                 if (!Number.isFinite(event.charIndex)) return;
@@ -3401,7 +3414,7 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
 
     function startPart(chunk) {
         const controller = transport;
-        const part = {buffers: [], onAudio: null};
+        const part = {buffers: []};
         part.outcome = (async () => {
             try {
                 session.check();
@@ -3419,7 +3432,6 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
                 await connection.speak(chunk.text, bytes => {
                     if (!session.isCurrent()) return;
                     part.buffers.push(bytes);
-                    part.onAudio?.(bytes);
                 });
                 return {buffers: part.buffers};
             } catch (error) {
@@ -3474,14 +3486,15 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
                     }
                 }, 250);
                 try {
-                    // Replay PCM already received during lookahead, then stream new deltas.
-                    part.buffers.forEach(append);
-                    part.onAudio = append;
+                    // Validate the entire response before any of its audio reaches the
+                    // speaker. A bad response can be retried without replaying audible text.
                     const result = await session.wait(part.outcome);
                     session.check();
                     if (result.error) throw result.error;
                     if (session.realtimeAudioError) throw session.realtimeAudioError;
+                    await session.waitUntilResumed();
                     if (i + 1 < chunks.length) nextPending = startPart(chunks[i + 1]);
+                    result.buffers.forEach(append);
                     const drained = player.drain();
                     // A suspended/interrupted browser audio clock must not hang
                     // playback forever. Paused time is explicitly excluded.
@@ -3506,10 +3519,14 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
                 } catch (error) {
                     // Stop any synthesis/lookahead immediately on local audio failure.
                     closeTransport();
+                    // Once sound has started, don't automatically read the same text
+                    // again on a local audio failure. Continue can restart explicitly.
+                    if (started && session.isCurrent()) {
+                        throw new PlaybackUnavailableError('Audio playback interrupted: ' + (error?.message || String(error)));
+                    }
                     throw error;
                 } finally {
                     clearInterval(timer);
-                    part.onAudio = null;
                     if (player.nodes.size) saveCurrentPlaybackPosition(session);
                     player.close();
                     if (session.realtimePlayer === player) {

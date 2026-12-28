@@ -275,9 +275,12 @@ footer {
     resize: vertical;
 }
 
-@media (max-width: 768px) {
+/* Match Bootstrap's single-column breakpoint. No decorative side gutters
+   on narrow screens; keep the gradient header and desktop layout. */
+@media (max-width: 767.98px) {
     body {
         padding: 0;
+        background: #fff;
     }
 
     .container,
@@ -297,15 +300,37 @@ footer {
     }
 
     main {
-        padding: 15px;
+        padding: 0;
+    }
+
+    main > .row {
+        --bs-gutter-x: 0;
+        margin-left: 0;
+        margin-right: 0;
+    }
+
+    main > .row > * {
+        padding-left: 0;
+        padding-right: 0;
+        width: 100%;
     }
 
     .card {
         border-radius: 0;
     }
 
+    .card-body {
+        padding-left: 0.5rem;
+        padding-right: 0.5rem;
+    }
+
     .story-container {
-        padding: 15px;
+        padding: 0.25rem;
+    }
+
+    .chapter-paragraph {
+        padding-left: 4px;
+        padding-right: 4px;
     }
 }
 
@@ -387,6 +412,10 @@ footer {
     line-height: 1.2;
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+.section-actions .paragraph-nav {
+    font-size: 1.75rem;
 }
 
 .playback-file-actions,
