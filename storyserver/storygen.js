@@ -1382,7 +1382,7 @@ async function servePlaylist(slug, serverConfig) {
 function renderChapterImage(slug, index, version, thumbnail = false) {
     const url = '/stories/' + slug + '/chapters/' + index + '.jpg';
     const source = version ? 'src="' + url + '?v=' + version + '"' : 'hidden';
-    const layout = thumbnail ? 'chapter-image-thumbnail float-sm-start me-sm-3 mb-2' : 'w-100 mb-3';
+    const layout = thumbnail ? 'chapter-image-thumbnail float-lg-start me-lg-3 mb-2' : 'w-100 mb-3';
     return '<img ' + source + ' data-chapter-image="' + url + '" data-chapter-index="' + index + '" data-version="' +
         (version || '') + '" class="img-fluid rounded ' + layout + '" alt="Illustration for chapter ' + index + '">';
 }
@@ -1570,7 +1570,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '.character-card{display:grid;grid-template-columns:min(8rem,30%) minmax(0,1fr);align-items:start;gap:.75rem;background:#f1f8ff;overflow-wrap:anywhere;}' +
         '.artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;} .artwork-zoom img{display:block;width:100%;height:auto;}' +
         '.character-sheet{width:100%;} .story-cover{width:min(320px,100%);}' +
-        '.chapter-image-thumbnail{width:min(12rem,100%);}' +
+        '.chapter-image-thumbnail{width:min(24rem,100%);}' +
         '#image-prompt-dialog{width:min(28rem,calc(100% - 2rem));border:0;} #image-prompt-dialog::backdrop{background:rgba(0,0,0,.4);}' +
         '#artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden;} #artwork-dialog::backdrop{background:rgba(0,0,0,.85);}' +
         '#artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out;} #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain;}</style>' +
@@ -1893,6 +1893,47 @@ async function serveStoryList(serverConfig) {
     return buildHtmlResponse(html);
 }
 
+async function exportStoryForSpa(slug, serverConfig) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    const raw = await loadStoryConfig(paths);
+    if (!raw) return buildMissing();
+    const config = normalizeStoryConfig(raw, serverConfig);
+    const outline = await loadOutline(paths);
+    const chapters = [];
+    for (const [index, chapter] of (outline?.chapters || []).entries()) {
+        const title = chapter.chaptertitle || chapter.title || 'Chapter ' + (index + 1);
+        const description = chapter.chaptershortdescription || chapter.description || '';
+        const markdown = await fs.promises.readFile(paths.chapterFile(index + 1), 'utf8').catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+            return chapter.chapterText || '';
+        });
+        const chapterText = normalizeChapterBody(markdown, title, description);
+        chapters.push({title, description, details: chapter.chapterdetails || chapter.details || '', chapterText: chapterText || null});
+    }
+    const settings = {storyPrompt: config.storyIdea || outline?.storyIdea || ''};
+    const language = config.language || outline?.language;
+    if (language) settings.language = language;
+    if (raw.outlinePrompt) settings.outlineSystemPrompt = raw.outlinePrompt;
+    if (raw.chapterPrompt) settings.chapterSystemPrompt = raw.chapterPrompt;
+    if (raw.model || raw.chatModel) settings.chapterModel = config.model;
+
+    const response = buildOutlineResponse(JSON.stringify({
+        version: 1,
+        settings,
+        storyState: {
+            storyTitle: outline?.title || config.title || slug,
+            storySubtitle: outline?.subtitle || null,
+            storyDescription: outline?.description || null,
+            storyCharacters: storyCharacters(outline),
+            outline: chapters,
+            selectedIndex: chapters.length ? 0 : null
+        },
+        readingPosition: null
+    }));
+    response.headers['Cache-Control'] = 'no-store';
+    return response;
+}
+
 async function importStoryFromExport(slug, payload, serverConfig) {
     if (!payload || typeof payload !== 'object') return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid payload'};
     if (payload.version !== 1) return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Unsupported version'};
@@ -2003,6 +2044,7 @@ module.exports = {
     serveChapterImage,
     serveChapterImageGeneration,
     serveStoryList,
+    exportStoryForSpa,
     importStoryFromExport,
     DEFAULT_IMAGE_QUALITY,
     DEFAULT_IMAGE_SIZE,
