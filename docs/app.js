@@ -46,6 +46,8 @@ const chapterContainer = document.getElementById('chapter-container');
 const playBtn = document.getElementById('play-btn');
 const continueBtn = document.getElementById('continue-btn');
 const pauseBtn = document.getElementById('pause-btn');
+const previousParagraphBtn = document.getElementById('previous-paragraph-btn');
+const nextParagraphBtn = document.getElementById('next-paragraph-btn');
 const stopBtn = document.getElementById('stop-btn');
 const copyStoryBtn = document.getElementById('copy-story-btn');
 const exportStoryBtn = document.getElementById('export-story-btn');
@@ -167,6 +169,7 @@ class PlaybackSession {
         this.realtimeAudioError = null;
         this.utterance = null;
         this.speechPosition = null;
+        this.positionChar = 0; // Last displayed/selected playback position, including buffering.
         this.browserVoiceMode = isBrowserVoiceMode();
         this.ttsModel = openaiTTSModelSelect.value;
         this.resume = null;
@@ -499,7 +502,12 @@ function updatePlayButtonState() {
         ? (session.phase === 'buffering' ? 'Buffering…' : 'Playing…') : 'Play';
     pauseBtn.disabled = !session;
     pauseBtn.textContent = session?.paused ? 'Resume' : 'Pause';
+    pauseBtn.title = session?.paused ? 'Resume at the exact paused audio position' : 'Pause playback without losing the audio position';
+    const saved = !session && loadReadingPosition();
+    continueBtn.disabled = session ? !session.paused || !outline[session.chapterIdx] : !saved || !outline[saved.chapter];
+    continueBtn.title = session?.paused ? 'Restart the current paragraph and continue playing' : 'Continue from the last saved paragraph';
     stopBtn.disabled = !session;
+    updateParagraphNavigationState();
 }
 
 function isBrowserVoiceMode() {
@@ -889,79 +897,103 @@ function setupSectionNavigation() {
     }
 }
 
-// Two fingers moving together vertically navigate exactly one title bar.
-// Claim an eligible two-finger touch at touchstart, before the browser starts
-// panning/zooming. One-finger scrolling is always native.
+// A two-finger gesture snaps to exactly one visible title bar or the active
+// yellow paragraph. A single finger is never intercepted.
 function setupSectionSwipeNavigation(sections) {
-    const minDistance = 32; // CSS pixels; no speed or duration requirement
+    const minDistance = 32;
     const alignmentTolerance = 3;
     let gesture = null;
+    let settling = null;
+    let settleTimer = null;
 
     function isExcluded(target) {
         if (!(target instanceof Element)) return true;
-        // Reserve two-finger gestures only within the application content.
-        // Leave native pinch zoom available outside it and in excluded controls.
         if (!target.closest('main') || target.closest('input, textarea, select, [contenteditable], dialog')) return true;
         const selection = window.getSelection();
         if (selection && !selection.isCollapsed) return true;
-        // Don't commandeer scrolling inside chat, logs or other nested scrollers.
         for (let element = target; element && element !== document.body && element !== document.documentElement;
              element = element.parentElement) {
             const overflow = getComputedStyle(element).overflowY;
-            if (/^(auto|scroll|overlay)$/.test(overflow) && element.scrollHeight > element.clientHeight + 1) {
-                return true;
-            }
+            if (/^(auto|scroll|overlay)$/.test(overflow) && element.scrollHeight > element.clientHeight + 1) return true;
         }
         return false;
     }
 
-    // Resolve against the viewport at gesture START, even if the layout or
-    // scroll position changes while the fingers are down. Never skip a heading.
+    // Compare document coordinates against the viewport at gesture START:
+    // native panning during recognition must not skip the first stop.
     function getSwipeTarget(start, direction) {
-        const scrollDelta = window.scrollY - start.startScrollY;
-        const candidates = sections.map(({bar}) => {
-            const rect = bar.getBoundingClientRect();
-            return {
-                bar,
-                top: rect.top + scrollDelta,
-                horizontalDistance: Math.abs(rect.left + rect.width / 2 - start.x)
-            };
-        }).filter(candidate => direction * candidate.top > alignmentTolerance);
-        candidates.sort((a, b) => Math.abs(a.top) - Math.abs(b.top) ||
+        const highlighted = document.querySelector('#chapter-text .chapter-paragraph.tts-highlight');
+        const elements = sections.map(({bar}) => bar);
+        if (highlighted) elements.push(highlighted);
+        const candidates = elements.filter(el => el.getClientRects().length).map(el => {
+            const rect = el.getBoundingClientRect();
+            const top = rect.top + window.scrollY;
+            return {el, top, distance: top - start.startScrollY,
+                horizontalDistance: Math.abs(rect.left + rect.width / 2 - start.x)};
+        }).filter(candidate => direction * candidate.distance > alignmentTolerance);
+        candidates.sort((a, b) => Math.abs(a.distance) - Math.abs(b.distance) ||
             a.horizontalDistance - b.horizontalDistance);
-        return candidates[0]?.bar || null;
+        return candidates[0] || null;
     }
 
+    function align(target) {
+        if (!target) return;
+        const top = target.el?.isConnected && target.el.getClientRects().length
+            ? window.scrollY + target.el.getBoundingClientRect().top : target.top;
+        const root = document.scrollingElement || document.documentElement;
+        const destination = Math.max(0, Math.min(top, root.scrollHeight - root.clientHeight));
+        // Explicitly scroll the page, not an ancestor via scrollIntoView.
+        // Instant snapping avoids an animation competing with native touch momentum.
+        if (Math.abs(window.scrollY - destination) > 1) {
+            window.scrollTo({top: destination, behavior: 'instant'});
+        }
+    }
+
+    function stopSettling() {
+        clearTimeout(settleTimer);
+        settling = null;
+    }
+
+    function finishGesture() {
+        if (gesture?.target) {
+            settling = gesture.target;
+            align(settling);
+            // Some mobile browsers have already committed to native panning by
+            // the time the second finger lands. Correct residual inertia briefly.
+            clearTimeout(settleTimer);
+            settleTimer = setTimeout(stopSettling, 600);
+        }
+        gesture = null;
+    }
+
+    window.addEventListener('scroll', () => {
+        if (gesture?.target) align(gesture.target);
+        else if (settling) align(settling);
+    }, {passive: true});
+    window.addEventListener('wheel', stopSettling, {passive: true});
     document.addEventListener('touchstart', event => {
-        // A claimed gesture remains one gesture until all fingers are lifted.
+        stopSettling();
         if (gesture) {
             if (event.cancelable) event.preventDefault();
             if (event.touches.length > 2) gesture.ended = true;
             return;
         }
-        if (event.touches.length !== 2 || !event.cancelable) return;
+        if (event.touches.length !== 2) return;
         const touches = Array.from(event.touches);
         if (touches.some(touch => isExcluded(touch.target))) return;
 
-        // Some browsers start their native two-finger scroll/zoom on the very
-        // first movement, before both fingers report matching displacements.
-        // Reserving the second touch here allows reliable gesture recognition.
-        event.preventDefault();
+        if (event.cancelable) event.preventDefault();
         gesture = {
-            points: touches.map(touch => ({
-                id: touch.identifier, x: touch.clientX, y: touch.clientY
-            })),
+            points: touches.map(touch => ({id: touch.identifier, x: touch.clientX, y: touch.clientY})),
             x: (touches[0].clientX + touches[1].clientX) / 2,
             startScrollY: window.scrollY,
             fired: false,
-            ended: false
+            ended: false,
+            target: null
         };
-    }, {passive: false});
+    }, {capture: true, passive: false});
 
     document.addEventListener('touchmove', event => {
-        // In particular, never preventDefault on an ordinary single-finger
-        // scroll. Only the remainder of an already claimed two-finger gesture
-        // is consumed until all contacts are lifted.
         if (!gesture) return;
         if (event.cancelable) event.preventDefault();
         if (gesture.fired || gesture.ended) return;
@@ -969,8 +1001,6 @@ function setupSectionSwipeNavigation(sections) {
             gesture.ended = true;
             return;
         }
-
-        // Match by identifier because the order in TouchList is not guaranteed.
         const touches = Array.from(event.touches);
         const movement = gesture.points.map(point => {
             const touch = touches.find(item => item.identifier === point.id);
@@ -985,24 +1015,21 @@ function setupSectionSwipeNavigation(sections) {
         const dy = (first.dy + second.dy) / 2;
         const vertical = Math.abs(dy);
         const relativeChange = Math.hypot(first.dx - second.dx, first.dy - second.dy);
-        // Reject sideways movement, pinch and rotation rather than interpreting
-        // them as section navigation. Both fingers must move in the same direction.
         if (vertical < minDistance || vertical < 1.5 * Math.abs(dx) ||
             first.dy * second.dy <= 0 || relativeChange > Math.max(12, vertical * 0.75)) return;
 
         gesture.fired = true;
-        const target = getSwipeTarget(gesture, dy < 0 ? 1 : -1);
-        if (target) scrollToSection(target);
-    }, {passive: false});
+        gesture.target = getSwipeTarget(gesture, dy < 0 ? 1 : -1) || {el: null, top: gesture.startScrollY};
+        align(gesture.target);
+    }, {capture: true, passive: false});
 
     document.addEventListener('touchend', event => {
         if (!gesture) return;
         if (event.cancelable) event.preventDefault();
-        if (event.touches.length === 0) gesture = null;
+        if (event.touches.length === 0) finishGesture();
         else gesture.ended = true;
-    }, {passive: false});
-
-    document.addEventListener('touchcancel', () => { gesture = null; }, {passive: true});
+    }, {capture: true, passive: false});
+    document.addEventListener('touchcancel', finishGesture, {capture: true, passive: true});
 }
 
 function setSectionCollapsed(bar, collapsed) {
@@ -1482,6 +1509,8 @@ function findParagraphIndexByChar(paragraphs, charIndex) {
     if (!paragraphs || !paragraphs.length) return -1;
     for (let i = 0; i < paragraphs.length; i++) {
         const para = paragraphs[i];
+        // Separator whitespace belongs to the preceding paragraph, not the last of the chapter.
+        if (charIndex < para.start) return Math.max(0, i - 1);
         if (charIndex >= para.start && charIndex < para.end) {
             return i;
         }
@@ -1521,7 +1550,14 @@ function highlightParagraphForCharIndex(charIndex) {
     if (paragraphEl) {
         paragraphEl.classList.add('tts-highlight');
         currentHighlightedParagraphIndex = paragraphIdx;
+        updateParagraphNavigationState();
     }
+}
+
+function highlightPlaybackPosition(session, charIndex) {
+    if (!session.isCurrent()) return;
+    session.positionChar = charIndex;
+    if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(charIndex);
 }
 
 function normalizeStartCharToParagraph(paragraphs, startChar) {
@@ -1847,6 +1883,7 @@ function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
         // Use word wrapping for highlighting support
         const wrappedText = wrapTextForHighlighting(item.chapterText, idx);
         showMessageInChapterContainer(`<h4>${escapeHtml(item.title)}</h4><div id="chapter-text">${wrappedText}</div>`);
+        if (activePlayback?.chapterIdx === idx) highlightPlaybackPosition(activePlayback, activePlayback.positionChar);
         // A chapter is displayed: generate the next one in the background if it doesn't exist yet
         if (prefetch && !isGeneratingWholeStory) startBackgroundGenerationAfter(idx);
     } else {
@@ -2077,16 +2114,26 @@ playBtn.addEventListener('click', () => {
 });
 
 continueBtn.addEventListener('click', () => {
-    logActivity('⏩ Continue button pressed');
-    if (activePlayback) saveCurrentPlaybackPosition(activePlayback);
-    const position = loadReadingPosition();
-    if (!position) {
-        startPlayback(selectedIndex);
-    } else {
-        startPlayback(position.chapter, position.char);
+    if (continueBtn.disabled) return;
+    const session = activePlayback;
+    if (session?.paused) {
+        // Unlike Resume, restart from the beginning of the marked paragraph.
+        const position = getMarkedPlaybackPosition(session);
+        if (position) {
+            logActivity('⏩ Restarting the current paragraph');
+            startPlayback(position.chapter, position.char);
+        }
+    } else if (!session) {
+        const position = loadReadingPosition();
+        if (position && outline[position.chapter]) {
+            logActivity('⏩ Continuing from the saved reading position');
+            startPlayback(position.chapter, position.char);
+        }
     }
 });
 
+previousParagraphBtn.addEventListener('click', () => navigatePlaybackParagraph(-1));
+nextParagraphBtn.addEventListener('click', () => navigatePlaybackParagraph(1));
 pauseBtn.addEventListener('click', togglePlaybackPause);
 stopBtn.addEventListener('click', () => {
     logActivity('⏹️ Stop button pressed');
@@ -2821,13 +2868,18 @@ function applySelectValueWithWarning(selectEl, value, label) {
 }
 
 // Cancel first, then install a new session synchronously, before any async work.
-function startPlayback(chapterIdx = null, startChar = 0) {
+function startPlayback(chapterIdx = null, startChar = 0, {paused = false} = {}) {
     if (activePlayback && activePlayback.chapterIdx !== chapterIdx && chapterIdx !== null) {
         logActivity(`⏭️ Switching playback to chapter ${chapterIdx + 1}`);
     }
     stopPlayback(true);
     queuedPrefetch = null;
     const session = new PlaybackSession(chapterIdx);
+    session.positionChar = startChar;
+    if (paused) {
+        session.paused = true;
+        session.resumePromise = new Promise(resolve => { session.resume = resolve; });
+    }
     activePlayback = session;
     if (!session.browserVoiceMode) {
         // Create/unlock Web Audio inside the user gesture, before network waits.
@@ -2835,7 +2887,7 @@ function startPlayback(chapterIdx = null, startChar = 0) {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (!AudioContextClass) throw new Error('Web Audio is not available on this device');
             session.realtimeContext = new AudioContextClass();
-            setRealtimeAudioPaused(session, false);
+            setRealtimeAudioPaused(session, paused);
         } catch (error) {
             session.realtimeAudioError = error;
         }
@@ -2935,6 +2987,45 @@ function currentPlaybackChar(session) {
     const chunk = session.realtimeChunk;
     if (!player || !chunk) return null;
     return Math.min(chunk.end - 1, chunk.start + Math.floor((chunk.end - chunk.start) * player.progress()));
+}
+
+// Navigate by the same paragraph boundaries used for the yellow highlight.
+function getMarkedPlaybackPosition(session) {
+    if (!session || !outline[session.chapterIdx]) return null;
+    const chapter = session.chapterIdx;
+    const paragraphs = splitTextIntoParagraphs(outline[chapter].chapterText);
+    const index = currentParagraphChapterIdx === chapter && paragraphs[currentHighlightedParagraphIndex]
+        ? currentHighlightedParagraphIndex : findParagraphIndexByChar(paragraphs, session.positionChar);
+    return {chapter, char: paragraphs[index]?.start ?? 0, paragraphs, index};
+}
+
+function getParagraphNavigationTarget(direction) {
+    const position = getMarkedPlaybackPosition(activePlayback);
+    if (!position || position.index < 0) return null;
+    const {chapter, paragraphs, index} = position;
+    const adjacent = paragraphs[index + direction];
+    if (adjacent) return {chapter, char: adjacent.start};
+    if (direction > 0 && outline[chapter + 1]) return {chapter: chapter + 1, char: 0};
+    if (direction < 0 && outline[chapter - 1]?.chapterText) {
+        const previous = splitTextIntoParagraphs(outline[chapter - 1].chapterText);
+        if (previous.length) return {chapter: chapter - 1, char: previous[previous.length - 1].start};
+    }
+    return null;
+}
+
+function updateParagraphNavigationState() {
+    previousParagraphBtn.disabled = !getParagraphNavigationTarget(-1);
+    nextParagraphBtn.disabled = !getParagraphNavigationTarget(1);
+}
+
+function navigatePlaybackParagraph(direction) {
+    const target = getParagraphNavigationTarget(direction);
+    if (!target) return;
+    const paused = activePlayback.paused;
+    logActivity(`⏭️ ${direction < 0 ? 'Previous' : 'Next'} paragraph in chapter ${target.chapter + 1}`);
+    // Cancel existing audio and pending synthesis before starting from the new
+    // paragraph. Preserve pause so Resume starts exactly at the chosen point.
+    startPlayback(target.chapter, target.char, {paused});
 }
 
 function saveCurrentPlaybackPosition(session) {
@@ -3064,6 +3155,7 @@ async function runPlayback(session, startChar) {
         while (outline[session.chapterIdx]) {
             session.check();
             const idx = session.chapterIdx;
+            session.positionChar = startChar;
             selectOutlineIndex(idx, false);
             saveReadingPosition(idx, startChar);
             session.phase = 'buffering';
@@ -3181,7 +3273,7 @@ async function speakBrowserChunk(session, synth, voice, chunk) {
     session.speechPosition = chunk.start;
     session.phase = 'playing';
     updatePlayButtonState();
-    if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(chunk.start);
+    highlightPlaybackPosition(session, chunk.start);
 
     try {
         await new Promise((resolve, reject) => {
@@ -3207,7 +3299,7 @@ async function speakBrowserChunk(session, synth, voice, chunk) {
                 if (!Number.isFinite(event.charIndex)) return;
                 const char = Math.min(chunk.end - 1, chunk.start + Math.max(0, event.charIndex));
                 session.speechPosition = char;
-                if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(char);
+                highlightPlaybackPosition(session, char);
                 if (Date.now() - lastSaveTime > 10000) {
                     saveReadingPosition(session.chapterIdx, char);
                     lastSaveTime = Date.now();
@@ -3347,14 +3439,14 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
                         started = true;
                         session.phase = 'playing';
                         updatePlayButtonState();
-                        if (currentParagraphChapterIdx === chapterIdx) highlightParagraphForCharIndex(chunk.start);
+                        highlightPlaybackPosition(session, chunk.start);
                     }
                 };
                 const timer = setInterval(() => {
                     if (!session.isCurrent() || session.paused) return;
                     const char = currentPlaybackChar(session);
                     if (char === null) return;
-                    if (currentParagraphChapterIdx === chapterIdx) highlightParagraphForCharIndex(char);
+                    highlightPlaybackPosition(session, char);
                     if (Date.now() - lastSave > 10000) {
                         saveReadingPosition(chapterIdx, char);
                         lastSave = Date.now();
