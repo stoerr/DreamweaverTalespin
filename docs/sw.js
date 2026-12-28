@@ -1,9 +1,9 @@
 // Cache the static SPA shell, not story data, credentials or OpenAI responses.
 // Network-first keeps updates visible; a cached shell supports offline reloads.
-const CACHE = 'dreamweaver-talespin-shell-v3';
+const CACHE = 'dreamweaver-talespin-shell-v4';
 const indexURL = new URL('index.html', self.registration.scope).href;
 const shell = [
-    'index.html', 'app.js', 'chapter-body.js', 'createstory.js', 'realtime-speech.js', 'style.css', 'favicon.ico',
+    'index.html', 'app.js?v=two-finger-nav-2', 'chapter-body.js', 'createstory.js', 'realtime-speech.js', 'style.css', 'favicon.ico',
     'prompts/outline.md', 'prompts/chapter.md', 'prompts/storyprompt-examples.json', 'prompts/realtime-speech.md', 'schemas/story-outline.schema.json'
 ].map(path => new URL(path, self.registration.scope).href);
 const optional = [
@@ -27,6 +27,9 @@ self.addEventListener('install', event => {
                 clearTimeout(timer);
             }
         }));
+        // The new shell is ready. Activate it without waiting for every old
+        // tab to close; existing pages are not forcibly reloaded.
+        await self.skipWaiting();
     })());
 });
 
@@ -59,7 +62,12 @@ self.addEventListener('fetch', event => {
             const timer = cached ? setTimeout(() => controller.abort(), 5000) : null;
             let response;
             try {
-                response = await fetch(request, {signal: controller.signal});
+                // Revalidate the same-origin app shell instead of serving a fresh-but-old
+                // HTTP-cache entry after new code is deployed. Keep the offline fallback.
+                response = await fetch(request, {
+                    signal: controller.signal,
+                    ...(url.origin === scope.origin ? {cache: 'no-cache'} : {})
+                });
             } finally {
                 if (timer !== null) clearTimeout(timer);
             }

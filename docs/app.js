@@ -5,6 +5,7 @@
 const API_KEY_STORAGE = 'chatgpt_api_key';
 // Key from Requirements.md to store/restore the last story prompt
 const STORY_PROMPT_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.storyprompt';
+const EMPTY_STORY_PROMPT_OPTION = '__empty_story_prompt__';
 // Store last selected voice
 // Store OpenAI TTS preferences
 const OPENAI_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaivoice';
@@ -605,7 +606,10 @@ async function loadDefaultPromptsAndExamples() {
     }
     if (Array.isArray(examplesJson)) loadedExamples = examplesJson;
     if (storyExamplesSelect) {
-        storyExamplesSelect.replaceChildren(new Option('(Select an example to fill the story prompt)', ''));
+        storyExamplesSelect.replaceChildren(
+            new Option('(Select an example to fill the story prompt)', ''),
+            new Option('Empty prompt', EMPTY_STORY_PROMPT_OPTION)
+        );
         for (const example of loadedExamples) {
             storyExamplesSelect.add(new Option(example, example));
         }
@@ -639,7 +643,7 @@ window.addEventListener('DOMContentLoaded', () => {
             openaiInstructionsSelect.value = optionExists ? instr : '';
         }
         const last = localStorage.getItem(STORY_PROMPT_STORAGE);
-        if (last && storyPromptInput) storyPromptInput.value = last;
+        if (last !== null && storyPromptInput) storyPromptInput.value = last;
     } catch (e) {
         console.warn('Could not restore saved preferences:', e);
     }
@@ -656,14 +660,18 @@ window.addEventListener('DOMContentLoaded', () => {
     bindModelSave(outlineModelSelect, OUTLINE_MODEL_STORAGE, 'Outline');
     bindModelSave(chapterModelSelect, MODEL_STORAGE, 'Chapter');
 
+    let promptSaveTimer = null;
     storyExamplesSelect?.addEventListener('change', () => {
         const val = storyExamplesSelect.value;
-        if (val && storyPromptInput) {
-            storyPromptInput.value = val;
-            try { localStorage.setItem(STORY_PROMPT_STORAGE, val); } catch (e) { /* storage unavailable */ }
-        }
+        if (!val || !storyPromptInput) return;
+        clearTimeout(promptSaveTimer);
+        const prompt = val === EMPTY_STORY_PROMPT_OPTION ? '' : val;
+        storyPromptInput.value = prompt;
+        try { localStorage.setItem(STORY_PROMPT_STORAGE, prompt); } catch (e) { /* storage unavailable */ }
+        // This is an action picker, so the same example or Empty prompt can
+        // be chosen again after editing the prompt.
+        storyExamplesSelect.value = '';
     });
-    let promptSaveTimer = null;
     storyPromptInput?.addEventListener('input', () => {
         clearTimeout(promptSaveTimer);
         promptSaveTimer = setTimeout(() => {
@@ -867,16 +875,18 @@ function setupSectionNavigation() {
 }
 
 // Two fingers moving together vertically navigate exactly one title bar.
-// Leave ordinary one-finger scrolling and pinch-to-zoom to the browser.
+// Claim an eligible two-finger touch at touchstart, before the browser starts
+// panning/zooming. One-finger scrolling is always native.
 function setupSectionSwipeNavigation(sections) {
-    const intentDistance = 4;
     const minDistance = 32; // CSS pixels; no speed or duration requirement
     const alignmentTolerance = 3;
     let gesture = null;
 
     function isExcluded(target) {
         if (!(target instanceof Element)) return true;
-        if (target.closest('input, textarea, select, [contenteditable], dialog')) return true;
+        // Reserve two-finger gestures only within the application content.
+        // Leave native pinch zoom available outside it and in excluded controls.
+        if (!target.closest('main') || target.closest('input, textarea, select, [contenteditable], dialog')) return true;
         const selection = window.getSelection();
         if (selection && !selection.isCollapsed) return true;
         // Don't commandeer scrolling inside chat, logs or other nested scrollers.
@@ -908,35 +918,40 @@ function setupSectionSwipeNavigation(sections) {
     }
 
     document.addEventListener('touchstart', event => {
-        // A claimed gesture remains one gesture until both fingers are lifted.
-        if (gesture?.claimed && event.touches.length <= 2) return;
-        gesture = null;
-        if (event.touches.length !== 2) return;
+        // A claimed gesture remains one gesture until all fingers are lifted.
+        if (gesture) {
+            if (event.cancelable) event.preventDefault();
+            if (event.touches.length > 2) gesture.ended = true;
+            return;
+        }
+        if (event.touches.length !== 2 || !event.cancelable) return;
         const touches = Array.from(event.touches);
         if (touches.some(touch => isExcluded(touch.target))) return;
+
+        // Some browsers start their native two-finger scroll/zoom on the very
+        // first movement, before both fingers report matching displacements.
+        // Reserving the second touch here allows reliable gesture recognition.
+        event.preventDefault();
         gesture = {
             points: touches.map(touch => ({
                 id: touch.identifier, x: touch.clientX, y: touch.clientY
             })),
             x: (touches[0].clientX + touches[1].clientX) / 2,
             startScrollY: window.scrollY,
-            claimed: false,
             fired: false,
             ended: false
         };
-    }, {passive: true});
+    }, {passive: false});
 
     document.addEventListener('touchmove', event => {
+        // In particular, never preventDefault on an ordinary single-finger
+        // scroll. Only the remainder of an already claimed two-finger gesture
+        // is consumed until all contacts are lifted.
         if (!gesture) return;
-
-        if (gesture.claimed && event.cancelable) {
-            // Suppress further native scrolling, including from the remaining
-            // finger if the other has already been lifted.
-            event.preventDefault();
-        }
+        if (event.cancelable) event.preventDefault();
         if (gesture.fired || gesture.ended) return;
-        if (event.touches.length !== 2 || !event.cancelable) {
-            gesture = null;
+        if (event.touches.length !== 2) {
+            gesture.ended = true;
             return;
         }
 
@@ -947,38 +962,19 @@ function setupSectionSwipeNavigation(sections) {
             return touch ? {dx: touch.clientX - point.x, dy: touch.clientY - point.y} : null;
         });
         if (movement.some(point => !point)) {
-            gesture = null;
+            gesture.ended = true;
             return;
         }
         const [first, second] = movement;
         const dx = (first.dx + second.dx) / 2;
         const dy = (first.dy + second.dy) / 2;
         const vertical = Math.abs(dy);
-        // A pinch or rotation changes the relative vector between the
-        // fingers; parallel translation keeps that vector nearly constant.
         const relativeChange = Math.hypot(first.dx - second.dx, first.dy - second.dy);
-        const isPinchOrRotation = relativeChange > Math.max(12, vertical * 0.75);
-        const isHorizontal = Math.abs(dx) >= 8 && Math.abs(dx) >= vertical;
-        if (isPinchOrRotation || isHorizontal) {
-            if (gesture.claimed) gesture.ended = true;
-            else gesture = null;
-            return;
-        }
+        // Reject sideways movement, pinch and rotation rather than interpreting
+        // them as section navigation. Both fingers must move in the same direction.
+        if (vertical < minDistance || vertical < 1.5 * Math.abs(dx) ||
+            first.dy * second.dy <= 0 || relativeChange > Math.max(12, vertical * 0.75)) return;
 
-        const parallelVertical = vertical >= intentDistance && vertical >= 1.5 * Math.abs(dx) &&
-            first.dy * second.dy > 0 && relativeChange <= Math.max(4, vertical * 0.6);
-        if (!parallelVertical) return;
-
-        // Only claim a clear two-finger vertical translation. One finger,
-        // pinches and horizontal movement retain their native behavior.
-        if (!gesture.claimed) {
-            event.preventDefault();
-            gesture.claimed = true;
-        }
-        if (vertical < minDistance) return;
-
-        // Trigger once, as soon as the swipe is recognized, rather than
-        // dragging by a distance proportional to the finger movement.
         gesture.fired = true;
         const target = getSwipeTarget(gesture, dy < 0 ? 1 : -1);
         if (target) scrollToSection(target);
@@ -986,8 +982,8 @@ function setupSectionSwipeNavigation(sections) {
 
     document.addEventListener('touchend', event => {
         if (!gesture) return;
-        if (gesture.claimed && event.cancelable) event.preventDefault();
-        if (event.touches.length === 0 || !gesture.claimed) gesture = null;
+        if (event.cancelable) event.preventDefault();
+        if (event.touches.length === 0) gesture = null;
         else gesture.ended = true;
     }, {passive: false});
 
