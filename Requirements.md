@@ -35,6 +35,8 @@ background.
 
 - The OpenAI API key is stored in local storage at `chatgpt_api_key`. If that is not present, it is requested from the
   user by `prompt`. It should not be shown in the UI.
+- Log outgoing OpenAI API requests in the Activity Log (including Realtime WebSocket events). Preserve the JSON structure
+  but shorten string values longer than 80 characters in the middle with `...`. Do not log credentials or change the request.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

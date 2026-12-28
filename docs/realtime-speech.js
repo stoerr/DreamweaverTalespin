@@ -49,10 +49,12 @@
         const timer = setTimeout(() => controller.abort(new Error('Realtime client secret request timed out')), 15000);
         try {
             if (signal.aborted) abort();
+            const body = {session: {type: 'realtime', model}};
+            window.logOpenAIRequest?.('POST', '/v1/realtime/client_secrets', body);
             const response = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
                 method: 'POST',
                 headers: {Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json'},
-                body: JSON.stringify({session: {type: 'realtime', model}}),
+                body: JSON.stringify(body),
                 signal: controller.signal
             });
             if (!response.ok) throw new Error('Realtime client secret failed (HTTP ' + response.status + '): ' + (await response.text()).slice(0, 1000));
@@ -83,6 +85,7 @@
                 this.resolveReady = resolve;
                 this.rejectReady = reject;
             });
+            window.logOpenAIRequest?.('WS CONNECT', '/v1/realtime', {model});
             this.socket = new WebSocket('wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(model),
                 ['realtime', 'openai-insecure-api-key.' + secret]);
             this.onAbort = () => this.close(signal.reason);
@@ -148,6 +151,7 @@
         }
 
         send(event) {
+            window.logOpenAIRequest?.('WS SEND', '/v1/realtime', event);
             this.socket.send(JSON.stringify(event));
         }
 
