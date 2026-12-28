@@ -54,6 +54,7 @@ async function callOpenAI(apiKey, messages, opts = {}) {
         body: JSON.stringify(body),
         signal: opts.signal,
     };
+    window.logOpenAIRequest?.('POST', '/v1/chat/completions', body);
     const resp = await fetch('https://api.openai.com/v1/chat/completions', request);
 
     if (!resp.ok) {
@@ -64,12 +65,12 @@ async function callOpenAI(apiKey, messages, opts = {}) {
             msg = json.error?.message || msg;
         } catch {
         }
-        console.error('OpenAI API error', msg, resp, request);
+        console.error('OpenAI API error', msg, resp);
         throw new Error(msg);
     }
 
     const json = await resp.json();
-    console.log('AI call', body, json);
+    console.log('AI call result', json);
     const content = json.choices?.[0]?.message?.content;
     if (typeof content !== 'string') throw new Error('Invalid response from OpenAI');
 
@@ -270,6 +271,7 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
  * @returns {Promise<string[]>} - Model ids sorted newest-looking names first
  */
 async function fetchModelIds(apiKey) {
+    window.logOpenAIRequest?.('GET', '/v1/models');
     const resp = await fetch('https://api.openai.com/v1/models', {
         method: 'GET',
         headers: {'Authorization': `Bearer ${apiKey}`},
@@ -336,6 +338,7 @@ async function callOpenAIResponses(apiKey, body, opts = {}) {
         body: JSON.stringify(body),
         signal: opts.signal,
     };
+    window.logOpenAIRequest?.('POST', '/v1/responses', body);
     const resp = await fetch('https://api.openai.com/v1/responses', request);
 
     if (!resp.ok) {
@@ -346,12 +349,12 @@ async function callOpenAIResponses(apiKey, body, opts = {}) {
             msg = json.error?.message || msg;
         } catch {
         }
-        console.error('OpenAI Responses API error', msg, resp, request);
+        console.error('OpenAI Responses API error', msg, resp);
         throw new Error(msg);
     }
 
     const json = await resp.json();
-    console.log('AI responses call', body, json);
+    console.log('AI responses call result', json);
     return json;
 }
 

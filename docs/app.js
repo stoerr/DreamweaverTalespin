@@ -84,6 +84,21 @@ function logActivity(message) {
     console.log(message);
 }
 
+// Log the payload only, never HTTP headers or WebSocket authentication protocols.
+// Keep the original request unchanged and preserve nested objects/arrays in the log.
+function logOpenAIRequest(method, endpoint, body) {
+    const summary = body === undefined ? '' : ' ' + JSON.stringify(body, (key, value) => {
+        if (/^(authorization|api[_-]?key|client[_-]?secret|access[_-]?token|secret|password)$/i.test(key)) {
+            return '[redacted]';
+        }
+        if (typeof value !== 'string' || value.length <= 80) return value;
+        // Count Unicode code points so truncation does not split surrogate pairs.
+        const chars = Array.from(value);
+        return chars.length <= 80 ? value : chars.slice(0, 38).join('') + '...' + chars.slice(-39).join('');
+    });
+    logActivity('OpenAI ' + method + ' ' + endpoint + summary);
+}
+
 function logError(message, error) {
     let errorMsg = message;
     if (error) {
