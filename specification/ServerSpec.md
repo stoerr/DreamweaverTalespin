@@ -38,13 +38,13 @@ Required files and directories:
 • Lazily created, never regenerated:
 • stories/{slug}/outline.json
 • stories/{slug}/chapters/NNN.md (chapter N, zero-padded)
-• stories/{slug}/chapters/NNN.jpg (landscape illustration for chapter N)
+• stories/{slug}/chapters/NNN.jpg (illustration for chapter N, landscape by default)
 • stories/{slug}/audio/NNN.mp3
 • stories/{slug}/audio/{slug}.m3u (playlist with relative links to all mp3 files)
 • stories/{slug}/audio/{slug}.zip (zip with all mp3s, generated via external zip)
 • RSS is generated dynamically
 • stories/{slug}/cover.jpg (generated cover art from story idea)
-• stories/{slug}/characters/landscape/characterNNNName.jpg (one 768 × 512 JPEG per outline character, with the character name rendered into the image)
+• stories/{slug}/characters/landscape/characterNNNName.jpg (one JPEG per outline character, with the character name rendered into the image)
 
 {slug} is a short, URL-safe identifier, derived from the title when the story is created and kept stable.
 
@@ -144,25 +144,28 @@ Responses:
 • 404 Not Found if the story or outline is missing, or a HEAD request finds neither a cover nor an active job.
 
 • The story page can request a new cover via POST /stories/{slug}/cover-generation with the X-Story-Action header set to regenerate-cover. The server returns 202 and the current cover version, then generates the replacement in the background using the character sheets already on disk. A successful job atomically replaces the cover.
+• The cover button opens a dialog with an optional prompt. The request accepts an optional JSON `changes` string of up to 2,000 characters, which is added to the cover prompt.
 • GET /stories/{slug}/cover-generation returns 202 while cover generation is running and 200 with the available cover version (or null) when idle. The page swaps in the new image once it has loaded.
 
 2.9 Character sheets
 • GET or HEAD /stories/{slug}/characters/characterNNNName.jpg
 • The filename uses ASCII letters and digits, with a 1-based outline number and the character name. 200 when the sheet exists, 202 while artwork generation is running, or 404 when no sheet or active artwork job exists. Numeric URLs still serve saved portrait sheets.
-• New sheets are generated in landscape format, scaled to 768 × 512, and captioned with the name from the outline. When a saved portrait sheet is available, the server uses it as a reference for the landscape version.
+• New sheets use the configured image size and carry a caption with the name from the outline. When a legacy portrait sheet is available, the server uses it as a visual reference for the new sheet.
 • Each character has a regeneration button. POST /stories/{slug}/characters/{filename}/generation with X-Story-Action set to regenerate-character-sheet starts or joins a background job and returns 202 plus the current sheet version. GET on the same route returns 202 while work is pending and 200 with the available version (or null) when idle. The old image stays visible until a replacement has loaded.
-• The regeneration request accepts an optional JSON body with a `changes` string of up to 2,000 characters. The current sheet is used as the image reference. If a sheet job is already running, a request with changes returns 409 and the page keeps the unsent text for a retry.
+• The regeneration button opens a dialog with an optional prompt. The request accepts a JSON `changes` string of up to 2,000 characters. The current sheet is used as the image reference. If a sheet job is already running, a request with changes returns 409 and the page keeps the unsent text for a retry.
 • For a new cover, the server first generates the missing sheets and then gives all of them to the image model as visual references alongside the cover prompt. For more than 16 characters, FFmpeg groups the sheets into reference grids for the image API. If a sheet fails, a later story-page request can retry it while reusing the completed sheets.
 
 2.10 Chapter illustrations
 • GET or HEAD /stories/{slug}/chapters/{n}.jpg
-• Returns 200 with image/jpeg when ready, 202 while the illustration is queued or being generated, or 404 for an unknown chapter or unavailable image. GET can start artwork generation for a story with an outline. HEAD only checks for the result.
-• An outline generated on the server or an opened story or chapter page queues missing illustrations. The server uses each chapter's outline and an excerpt of any existing chapter text. It attaches the character sheets as visual references and generates 1536 × 1024 JPEGs in the background. Existing illustrations are reused.
+• Returns 200 with image/jpeg when an illustration exists, 202 when the first illustration is pending, or 404 for an unknown chapter or unavailable image. Both methods only read artwork or its status.
+• Chapter image generation starts only when requested from the story page. Once the character sheets are ready, POST /stories/{slug}/chapter-image-generation with X-Story-Action set to generate-chapter-images starts a background batch. It uses each chapter's outline, an excerpt of any available chapter text, and the same character sheet references across the batch. Existing images remain visible until their JPEG replacements are ready.
+• GET /stories/{slug}/chapter-image-generation returns the pending chapter numbers and the available image versions for the story.
 
 ⸻
 
 3. Lazy generation and storage
 
+• `imageQuality` and `imageSize` in `server.conf` default to `low` and `1008x672`. A story's `config.json` can override them for all newly generated JPEG artwork. If the image API requires a different resolution, FFmpeg produces the exact configured dimensions before the server publishes the file.
 • Per-process promises share in-flight work by story, resource and chapter. Concurrent readers await the same result or error. Failed work can be retried by a subsequent request.
 • OpenAI and external commands have five-minute deadlines. An HTTP client waiting for generation receives 504 after fifteen minutes. Shared generation may finish in the background. Closing a download closes its file stream.
 • Generate missing chapters in sequence, using prior chapter bodies for context. Normalize repeated leading title headings and descriptions on import, generation and read. Leave existing Markdown on disk untouched.

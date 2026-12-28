@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveChapterImage, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_CHARACTER_SHEET_CHANGES, importStoryFromExport} = require('./storygen');
+const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveChapterImage, serveChapterImageGeneration, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_IMAGE_CHANGES, importStoryFromExport} = require('./storygen');
 
 function sendResponse(res, result) {
     if (res.destroyed || res.writableEnded) {
@@ -52,6 +52,31 @@ async function readRequestBody(req, limitBytes) {
         });
         req.on('error', reject);
     });
+}
+
+async function respondToImageGeneration(req, res, action, generate) {
+    let changes = '';
+    if (req.method === 'POST') {
+        // Cross-origin forms cannot send the custom header needed to start a paid image job.
+        if (req.headers['x-story-action'] !== action) {
+            return sendResponse(res, {statusCode: 403, body: 'Missing image generation header'});
+        }
+        const body = await readRequestBody(req, 16 * 1024);
+        if (body.length) {
+            let payload;
+            try {
+                payload = JSON.parse(body.toString('utf8'));
+            } catch (error) {
+                return sendResponse(res, {statusCode: 400, body: 'Invalid JSON'});
+            }
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+                (payload.changes !== undefined && (typeof payload.changes !== 'string' || payload.changes.length > MAX_IMAGE_CHANGES))) {
+                return sendResponse(res, {statusCode: 400, body: 'Invalid image changes'});
+            }
+            changes = payload.changes?.trim() || '';
+        }
+    }
+    return sendResponse(res, await generate(changes));
 }
 
 // Serve only the public SPA assets, never files from the server's working directory.
@@ -230,40 +255,22 @@ async function handleRequest(req, res, serverConfig) {
             return sendResponse(res, result);
         }
         if ((method === 'GET' || method === 'POST') && parts.length === 3 && parts[2] === 'cover-generation') {
-            // Require a custom header so cross-origin forms cannot start a paid image job.
-            if (method === 'POST' && req.headers['x-story-action'] !== 'regenerate-cover') {
-                return sendResponse(res, {statusCode: 403, body: 'Missing cover regeneration header'});
+            return await respondToImageGeneration(req, res, 'regenerate-cover',
+                changes => serveCoverGeneration(slug, serverConfig, method, changes));
+        }
+        if ((method === 'GET' || method === 'POST') && parts.length === 3 && parts[2] === 'chapter-image-generation') {
+            if (method === 'POST' && req.headers['x-story-action'] !== 'generate-chapter-images') {
+                return sendResponse(res, {statusCode: 403, body: 'Missing chapter image generation header'});
             }
-            const result = await serveCoverGeneration(slug, serverConfig, method);
-            return sendResponse(res, result);
+            return sendResponse(res, await serveChapterImageGeneration(slug, serverConfig, method));
         }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'characters') {
             const result = await serveCharacterSheet(slug, parts[3], serverConfig, method);
             return sendResponse(res, result);
         }
         if ((method === 'GET' || method === 'POST') && parts.length === 5 && parts[2] === 'characters' && parts[4] === 'generation') {
-            let changes = '';
-            if (method === 'POST') {
-                if (req.headers['x-story-action'] !== 'regenerate-character-sheet') {
-                    return sendResponse(res, {statusCode: 403, body: 'Missing character sheet regeneration header'});
-                }
-                const body = await readRequestBody(req, 16 * 1024);
-                if (body.length) {
-                    let payload;
-                    try {
-                        payload = JSON.parse(body.toString('utf8'));
-                    } catch (error) {
-                        return sendResponse(res, {statusCode: 400, body: 'Invalid JSON'});
-                    }
-                    if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
-                        (payload.changes !== undefined && (typeof payload.changes !== 'string' || payload.changes.length > MAX_CHARACTER_SHEET_CHANGES))) {
-                        return sendResponse(res, {statusCode: 400, body: 'Invalid character sheet changes'});
-                    }
-                    changes = payload.changes?.trim() || '';
-                }
-            }
-            const result = await serveCharacterSheetGeneration(slug, parts[3], serverConfig, method, changes);
-            return sendResponse(res, result);
+            return await respondToImageGeneration(req, res, 'regenerate-character-sheet',
+                changes => serveCharacterSheetGeneration(slug, parts[3], serverConfig, method, changes));
         }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'chapters') {
             const image = /^([0-9]+)\.jpg$/.exec(parts[3]);

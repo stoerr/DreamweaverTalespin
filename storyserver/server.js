@@ -2,7 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const {handleRequest} = require('./mapper');
-const {STORIES_DIR} = require('./storygen');
+const {STORIES_DIR, DEFAULT_IMAGE_QUALITY, DEFAULT_IMAGE_SIZE} = require('./storygen');
 
 function parseConfigLine(line) {
     const idx = line.indexOf('=');
@@ -21,6 +21,8 @@ function loadServerConfig() {
         temperature: 1,
         ttsModel: 'tts-1-hd',
         imageModel: 'gpt-image-2.5-flare',
+        imageQuality: DEFAULT_IMAGE_QUALITY,
+        imageSize: DEFAULT_IMAGE_SIZE,
         voice: 'alloy',
         serviceTier: null,
         importToken: null,

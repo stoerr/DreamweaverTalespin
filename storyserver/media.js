@@ -34,24 +34,40 @@ async function runTool(command, args, cwd) {
     await execFile(command, args, {cwd, timeout: 300000, killSignal: 'SIGKILL'});
 }
 
-async function publishCharacterSheet(file, image, name) {
-    const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.character-'));
+let captionSupport;
+function canRenderImageCaption() {
+    if (!captionSupport) {
+        // Verify the filter and its default font before spending an image request on an uncaptioned sheet.
+        captionSupport = execFile('ffmpeg', [
+            '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=32x32',
+            '-vf', 'drawtext=text=Caption', '-frames:v', '1', '-f', 'null', '-'
+        ], {timeout: 5000, killSignal: 'SIGKILL'}).then(() => true, () => false);
+    }
+    return captionSupport;
+}
+
+async function publishImage(file, image, {width, height, caption}) {
+    const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.image-'));
     try {
-        const caption = name.replace(/[\u0000\r\n\t]+/g, ' ');
-        const fontSize = Math.max(1, Math.min(28, Math.floor(704 / [...caption].length)));
         await fs.promises.writeFile(path.join(dir, 'source.jpg'), image);
-        await fs.promises.writeFile(path.join(dir, 'caption.txt'), caption, 'utf8');
         const filters = [
-            'scale=768:512:flags=lanczos',
-            'drawbox=x=0:y=454:w=768:h=58:color=0xf8f2e8:t=fill',
-            'drawtext=textfile=caption.txt:expansion=none:fontcolor=0x242630:fontsize=' + fontSize +
-                ':x=(w-tw)/2:y=454+(58-th)/2'
+            `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos`,
+            `crop=${width}:${height}:exact=1`, 'setsar=1', 'format=yuvj444p'
         ];
+        if (caption) {
+            const text = caption.replace(/[\u0000\r\n\t]+/g, ' ');
+            const bandHeight = Math.max(1, Math.round(height * 0.115));
+            const bandTop = height - bandHeight;
+            const fontSize = Math.max(1, Math.floor(Math.min(bandHeight / 2, width * 0.92 / [...text].length)));
+            await fs.promises.writeFile(path.join(dir, 'caption.txt'), text, 'utf8');
+            filters.push(`drawbox=x=0:y=${bandTop}:w=${width}:h=${bandHeight}:color=0xf8f2e8:t=fill`,
+                `drawtext=textfile=caption.txt:expansion=none:fontcolor=0x242630:fontsize=${fontSize}:x=(w-tw)/2:y=${bandTop}+(${bandHeight}-th)/2`);
+        }
         await runTool('ffmpeg', [
             '-nostdin', '-loglevel', 'error', '-i', 'source.jpg', '-vf', filters.join(','),
-            '-frames:v', '1', '-q:v', '2', '-update', '1', 'sheet.jpg'
+            '-frames:v', '1', '-pix_fmt', 'yuvj444p', '-q:v', '2', '-update', '1', 'output.jpg'
         ], dir);
-        await fs.promises.rename(path.join(dir, 'sheet.jpg'), file);
+        await fs.promises.rename(path.join(dir, 'output.jpg'), file);
     } finally {
         await fs.promises.rm(dir, {recursive: true, force: true});
     }
@@ -84,4 +100,4 @@ async function publishMp3(file, parts, index, config, cover) {
     }
 }
 
-module.exports = {playlist, audioResponse, runTool, publishCharacterSheet, publishMp3};
+module.exports = {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3};

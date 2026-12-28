@@ -10,7 +10,7 @@ Both end with the same run steps (see [Run the server](#run-the-server)).
 ## Requirements
 
 - **Node.js 22 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
-- Install **FFmpeg** for MP3 generation and character sheets, and **zip** for archives and EPUBs. Both must be on the server's PATH. Character sheet captions require FFmpeg's `drawtext` filter with Fontconfig and an installed sans-serif font. On macOS use `brew install ffmpeg` and the system `zip`.
+- Install **FFmpeg** for MP3 generation and image processing, and **zip** for archives and EPUBs. Both must be on the server's PATH. The server renders exact character sheet captions when FFmpeg supports `drawtext` with a default font. Otherwise the image model renders the caption, so spelling may vary. On macOS use `brew install ffmpeg` and the system `zip`.
 - **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
 - For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
 - For option B only: **curl** and a GitHub token with the `read:packages` scope.
@@ -92,7 +92,8 @@ The install directory (`~/DreamweaverTalespin` above) contains the program only.
    - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
    - `importToken`: secret checked by `uploadstory.sh`. Change `change-me` to your own value. Empty disables the check.
    - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
-   - `chatModel`, `ttsModel`, `imageModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol` and `imageModel=gpt-image-2.5-flare` (cover art; the cheapest image model). Use models your API key has access to.
+   - `chatModel`, `ttsModel`, `imageModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol` and `imageModel=gpt-image-2.5-flare`. Use models your API key has access to.
+   - `imageQuality` and `imageSize` control newly generated cover images, chapter illustrations, and character sheets. The defaults are `low` and `1008x672` (width × height in pixels). You can override both settings in an individual story's `config.json`.
 
 3. Export your OpenAI key in the shell you start the server from:
 
