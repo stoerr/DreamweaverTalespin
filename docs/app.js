@@ -866,23 +866,22 @@ function setupSectionNavigation() {
     }
 }
 
-// A short, deliberate vertical touch flick navigates one heading. Slow/long
-// drags continue to scroll the page; editable and independently scrollable
-// controls keep their native gestures. Mouse and keyboard behavior is unchanged.
+// Two fingers moving together vertically navigate exactly one title bar.
+// Leave ordinary one-finger scrolling and pinch-to-zoom to the browser.
 function setupSectionSwipeNavigation(sections) {
-    const minDistance = 48; // CSS pixels
-    const maxDuration = 300; // ms
-    const minSpeed = 0.35; // CSS pixels per ms
+    const intentDistance = 4;
+    const minDistance = 32; // CSS pixels; no speed or duration requirement
     const alignmentTolerance = 3;
     let gesture = null;
 
     function isExcluded(target) {
         if (!(target instanceof Element)) return true;
-        if (target.closest('input, textarea, select, button, a, [contenteditable], dialog')) return true;
+        if (target.closest('input, textarea, select, [contenteditable], dialog')) return true;
         const selection = window.getSelection();
         if (selection && !selection.isCollapsed) return true;
         // Don't commandeer scrolling inside chat, logs or other nested scrollers.
-        for (let element = target; element && element !== document.body; element = element.parentElement) {
+        for (let element = target; element && element !== document.body && element !== document.documentElement;
+             element = element.parentElement) {
             const overflow = getComputedStyle(element).overflowY;
             if (/^(auto|scroll|overlay)$/.test(overflow) && element.scrollHeight > element.clientHeight + 1) {
                 return true;
@@ -891,8 +890,8 @@ function setupSectionSwipeNavigation(sections) {
         return false;
     }
 
-    // Resolve against the viewport at gesture START, even while the finger
-    // moves the page. A quick flick must not skip intervening title bars.
+    // Resolve against the viewport at gesture START, even if the layout or
+    // scroll position changes while the fingers are down. Never skip a heading.
     function getSwipeTarget(start, direction) {
         const scrollDelta = window.scrollY - start.startScrollY;
         const candidates = sections.map(({bar}) => {
@@ -905,85 +904,91 @@ function setupSectionSwipeNavigation(sections) {
         }).filter(candidate => direction * candidate.top > alignmentTolerance);
         candidates.sort((a, b) => Math.abs(a.top) - Math.abs(b.top) ||
             a.horizontalDistance - b.horizontalDistance);
-        return candidates[0] || null;
+        return candidates[0]?.bar || null;
     }
 
     document.addEventListener('touchstart', event => {
+        // A claimed gesture remains one gesture until both fingers are lifted.
+        if (gesture?.claimed && event.touches.length <= 2) return;
         gesture = null;
-        if (event.touches.length !== 1 || isExcluded(event.target)) return;
-        const touch = event.touches[0];
+        if (event.touches.length !== 2) return;
+        const touches = Array.from(event.touches);
+        if (touches.some(touch => isExcluded(touch.target))) return;
         gesture = {
-            id: touch.identifier,
-            x: touch.clientX,
-            y: touch.clientY,
+            points: touches.map(touch => ({
+                id: touch.identifier, x: touch.clientX, y: touch.clientY
+            })),
+            x: (touches[0].clientX + touches[1].clientX) / 2,
             startScrollY: window.scrollY,
-            startTime: performance.now(),
-            dragging: false
+            claimed: false,
+            fired: false,
+            ended: false
         };
     }, {passive: true});
 
     document.addEventListener('touchmove', event => {
-        if (!gesture || event.touches.length !== 1 || event.touches[0].identifier !== gesture.id) {
+        if (!gesture) return;
+
+        if (gesture.claimed && event.cancelable) {
+            // Suppress further native scrolling, including from the remaining
+            // finger if the other has already been lifted.
+            event.preventDefault();
+        }
+        if (gesture.fired || gesture.ended) return;
+        if (event.touches.length !== 2 || !event.cancelable) {
             gesture = null;
             return;
         }
-        const touch = event.touches[0];
-        const dx = touch.clientX - gesture.x;
-        const dy = touch.clientY - gesture.y;
-        const elapsed = Math.max(1, performance.now() - gesture.startTime);
 
-        if (!gesture.dragging) {
-            // Distinguish an intentional vertical gesture from a tap or
-            // horizontal gesture. A clearly slow start can scroll natively.
-            if (dx === 0 && dy === 0) return;
-            if (Math.abs(dx) >= Math.abs(dy) || (elapsed > 100 && Math.abs(dy) / elapsed < minSpeed)) {
-                gesture = null;
-                return;
-            }
-        }
-
-        // Claim a possible flick before native scrolling/inertia starts.
-        // If it turns into a slow or long drag, still follow the finger.
-        if (!event.cancelable) {
+        // Match by identifier because the order in TouchList is not guaranteed.
+        const touches = Array.from(event.touches);
+        const movement = gesture.points.map(point => {
+            const touch = touches.find(item => item.identifier === point.id);
+            return touch ? {dx: touch.clientX - point.x, dy: touch.clientY - point.y} : null;
+        });
+        if (movement.some(point => !point)) {
             gesture = null;
             return;
         }
-        event.preventDefault();
-        gesture.dragging = true;
-        let scroll = gesture.startScrollY - dy;
-        // A possible quick flick must not scroll past the adjacent title bar,
-        // even if several collapsed cards fit within the finger's travel.
-        if (elapsed <= maxDuration && Math.abs(dy) / elapsed >= minSpeed) {
-            const direction = dy < 0 ? 1 : -1;
-            const target = getSwipeTarget(gesture, direction);
-            const limit = gesture.startScrollY + (target?.top || 0);
-            scroll = direction > 0 ? Math.min(scroll, limit) : Math.max(scroll, limit);
+        const [first, second] = movement;
+        const dx = (first.dx + second.dx) / 2;
+        const dy = (first.dy + second.dy) / 2;
+        const vertical = Math.abs(dy);
+        // A pinch or rotation changes the relative vector between the
+        // fingers; parallel translation keeps that vector nearly constant.
+        const relativeChange = Math.hypot(first.dx - second.dx, first.dy - second.dy);
+        const isPinchOrRotation = relativeChange > Math.max(12, vertical * 0.75);
+        const isHorizontal = Math.abs(dx) >= 8 && Math.abs(dx) >= vertical;
+        if (isPinchOrRotation || isHorizontal) {
+            if (gesture.claimed) gesture.ended = true;
+            else gesture = null;
+            return;
         }
-        window.scrollTo({top: scroll, behavior: 'instant'});
+
+        const parallelVertical = vertical >= intentDistance && vertical >= 1.5 * Math.abs(dx) &&
+            first.dy * second.dy > 0 && relativeChange <= Math.max(4, vertical * 0.6);
+        if (!parallelVertical) return;
+
+        // Only claim a clear two-finger vertical translation. One finger,
+        // pinches and horizontal movement retain their native behavior.
+        if (!gesture.claimed) {
+            event.preventDefault();
+            gesture.claimed = true;
+        }
+        if (vertical < minDistance) return;
+
+        // Trigger once, as soon as the swipe is recognized, rather than
+        // dragging by a distance proportional to the finger movement.
+        gesture.fired = true;
+        const target = getSwipeTarget(gesture, dy < 0 ? 1 : -1);
+        if (target) scrollToSection(target);
     }, {passive: false});
 
     document.addEventListener('touchend', event => {
-        const finished = gesture;
-        gesture = null;
-        if (!finished?.dragging || event.touches.length !== 0) return;
-        const touch = Array.from(event.changedTouches).find(touch => touch.identifier === finished.id);
-        if (!touch) return;
-        const dx = touch.clientX - finished.x;
-        const dy = touch.clientY - finished.y;
-        const distance = Math.abs(dy);
-        const duration = Math.max(1, performance.now() - finished.startTime);
-        if (event.cancelable) event.preventDefault();
-        // Keep the drag's scroll position unless it qualifies as a short flick.
-        if (distance < minDistance || duration > maxDuration ||
-            distance / duration < minSpeed || distance < Math.abs(dx) * 1.5) {
-            window.scrollTo({top: finished.startScrollY - dy, behavior: 'instant'});
-            return;
-        }
-
-        const direction = dy < 0 ? 1 : -1;
-        const target = getSwipeTarget(finished, direction);
-        if (target) scrollToSection(target.bar);
-        else window.scrollTo({top: finished.startScrollY, behavior: 'instant'});
+        if (!gesture) return;
+        if (gesture.claimed && event.cancelable) event.preventDefault();
+        if (event.touches.length === 0 || !gesture.claimed) gesture = null;
+        else gesture.ended = true;
     }, {passive: false});
 
     document.addEventListener('touchcancel', () => { gesture = null; }, {passive: true});
