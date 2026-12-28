@@ -90,7 +90,7 @@ The install directory (`~/DreamweaverTalespin` above) contains the program only.
    Review these fields in `server.conf`:
    - `port`: listen port (example: `3100`).
    - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
-   - `importToken`: secret checked by `uploadstory.sh`. Change `change-me` to your own value. Empty disables the check.
+   - `importToken`: key checked by `uploadstory.sh` and the SPA's server transfer actions. Change `change-me` to your own value. Set a key to enable transfers from a SPA on another origin. An empty value disables the server's key check.
    - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
    - `chatModel`, `ttsModel`, `imageModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol` and `imageModel=gpt-image-2.5-flare`. Use models your API key has access to.
    - `imageQuality` and `imageSize` control newly generated cover images, chapter illustrations, and character sheets. The defaults are `low` and `1008x672` (width × height in pixels). You can override both settings in an individual story's `config.json`.

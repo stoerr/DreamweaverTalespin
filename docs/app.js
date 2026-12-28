@@ -2028,17 +2028,18 @@ if (exportStoryBtn) {
     });
 }
 
-// Transfer exactly the same payload as Export Story Data to the story server.
+// Transfer the Export Story Data payload between the SPA and the story server.
 const transferDialog = document.getElementById('story-transfer-dialog');
 const transferForm = document.getElementById('story-transfer-form');
 const transferURL = document.getElementById('story-transfer-url');
 const transferKey = document.getElementById('story-transfer-key');
 const transferId = document.getElementById('story-transfer-id');
-const transferUpload = document.getElementById('story-transfer-upload');
+const transferSubmit = document.getElementById('story-transfer-upload');
 const transferClose = document.getElementById('story-transfer-close');
 const transferStatus = document.getElementById('story-transfer-status');
 const transferLink = document.getElementById('story-transfer-link');
 let transferInProgress = false;
+let transferMode = 'upload';
 
 function persistTransferSettings() {
     try {
@@ -2052,7 +2053,9 @@ function persistTransferSettings() {
     }
 }
 
-function openTransferDialog() {
+function openTransferDialog(mode) {
+    transferMode = mode;
+    const loading = mode === 'load';
     let saved = {};
     try {
         saved = JSON.parse(localStorage.getItem(STORY_SERVER_STORAGE) || '{}') || {};
@@ -2060,15 +2063,25 @@ function openTransferDialog() {
     // When the SPA is served by the story server, default to the same origin.
     transferURL.value = saved.url || (window.location.pathname.startsWith('/weaver/') ? window.location.origin : '');
     transferKey.value = saved.key || '';
+    transferKey.required = !loading;
     transferId.value = saved.id || (storyTitle || '').normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     transferStatus.textContent = '';
     transferLink.hidden = true;
     transferLink.removeAttribute('href');
+    document.getElementById('story-transfer-title').textContent = loading ? 'Load from Server' : 'Transfer to Server';
+    transferKey.labels[0].textContent = loading ? 'Server key (if configured)' : 'Import key';
+    const help = document.getElementById('story-transfer-help');
+    if (help) {
+        help.textContent = loading ? 'Loading replaces the current story in the editor.'
+            : 'Uploading creates a new story on the server. Existing IDs cannot be overwritten.';
+    }
+    transferSubmit.textContent = loading ? 'Load story' : 'Upload';
     transferDialog.showModal();
 }
 
-document.getElementById('transfer-story-btn').addEventListener('click', openTransferDialog);
+document.getElementById('transfer-story-btn')?.addEventListener('click', () => openTransferDialog('upload'));
+document.getElementById('load-server-story-btn')?.addEventListener('click', () => openTransferDialog('load'));
 for (const input of [transferURL, transferKey, transferId]) {
     input.addEventListener('input', persistTransferSettings);
 }
@@ -2080,6 +2093,7 @@ transferDialog.addEventListener('cancel', event => {
 transferForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (transferInProgress) return;
+    const loading = transferMode === 'load';
     transferLink.hidden = true;
     transferLink.removeAttribute('href');
     transferStatus.textContent = '';
@@ -2096,7 +2110,7 @@ transferForm.addEventListener('submit', async event => {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
             throw new Error('Use letters, numbers, hyphens and underscores for the story ID.');
         }
-        if (!outline.length) throw new Error('Generate an outline before transferring a story.');
+        if (!loading && !outline.length) throw new Error('Generate an outline before transferring a story.');
         endpoint = base.href.replace(/\/+$/, '') + '/stories/' + encodeURIComponent(id);
     } catch (error) {
         transferStatus.textContent = error.message;
@@ -2105,33 +2119,48 @@ transferForm.addEventListener('submit', async event => {
 
     persistTransferSettings();
     transferInProgress = true;
-    for (const control of [transferURL, transferKey, transferId, transferUpload, transferClose]) {
+    const controls = [transferURL, transferKey, transferId, transferSubmit, transferClose];
+    for (const control of controls) {
         control.disabled = true;
     }
-    transferStatus.textContent = 'Uploading story…';
-    logActivity('📤 Transferring story to server');
+    transferStatus.textContent = loading ? 'Loading story…' : 'Uploading story…';
+    logActivity(loading ? '📥 Loading story from server' : '📤 Transferring story to server');
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 60000);
     try {
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Story-Import-Token': transferKey.value
-            },
-            body: JSON.stringify(buildStoryExportPayload()),
+        const headers = {};
+        if (transferKey.value) headers['X-Story-Import-Token'] = transferKey.value;
+        const options = {
+            method: loading ? 'GET' : 'POST',
+            headers,
             credentials: 'omit',
             redirect: 'error',
-            signal: controller.signal
-        });
+            signal: controller.signal,
+            cache: 'no-store'
+        };
+        if (!loading) {
+            headers['Content-Type'] = 'application/json';
+            options.body = JSON.stringify(buildStoryExportPayload());
+        }
+        const response = await fetch(loading ? endpoint + '/export.json' : endpoint, options);
         if (!response.ok) {
-            const message = response.status === 409
-                ? 'A story with this ID already exists. Choose a different ID.'
-                : response.status === 401
-                    ? 'The server rejected the import key.'
-                    : 'Upload failed (HTTP ' + response.status + ').';
+            let message = (loading ? 'Load' : 'Upload') + ' failed (HTTP ' + response.status + ').';
+            if (response.status === 401) message = 'The server rejected the key.';
+            if (loading && response.status === 404) message = 'Story not found. Check the story ID and server URL.';
+            if (!loading && response.status === 409) message = 'A story with this ID already exists. Choose a different ID.';
             transferStatus.textContent = message;
             logActivity('❌ Story transfer: ' + message);
+            return;
+        }
+        if (loading) {
+            const payload = await response.json().catch(() => null);
+            if (!isServerStoryExport(payload)) {
+                transferStatus.textContent = 'The server did not return valid story data.';
+                return;
+            }
+            applyImportedStoryData(payload, {prefetch: false, reportMissingSettings: false});
+            logActivity('✅ Story loaded from server');
+            transferDialog.close();
             return;
         }
         transferStatus.textContent = '✓ Story uploaded successfully.';
@@ -2139,17 +2168,32 @@ transferForm.addEventListener('submit', async event => {
         transferLink.hidden = false;
         logActivity('✅ Story uploaded to server');
     } catch (error) {
-        const message = 'Could not confirm upload. Check the URL, network and server CORS configuration. The server may already have received the story.';
+        const message = loading ? 'Could not load the story. Check the URL, network and server CORS configuration.'
+            : 'Could not confirm upload. Check the URL, network and server CORS configuration. The server may already have received the story.';
         transferStatus.textContent = message;
         logActivity('❌ Story transfer: ' + message);
     } finally {
         clearTimeout(timeout);
         transferInProgress = false;
-        for (const control of [transferURL, transferKey, transferId, transferUpload, transferClose]) {
+        for (const control of controls) {
             control.disabled = false;
         }
     }
 });
+
+function isServerStoryExport(payload) {
+    const state = payload?.storyState;
+    const settings = payload?.settings;
+    const optionalText = value => value == null || typeof value === 'string';
+    return payload?.version === 1 && state && Array.isArray(state.outline) &&
+        [state.storyTitle, state.storySubtitle, state.storyDescription].every(optionalText) &&
+        (state.storyCharacters == null || (Array.isArray(state.storyCharacters) && state.storyCharacters.every(character =>
+            character && optionalText(character.name) && optionalText(character.description)))) &&
+        state.outline.every(chapter => chapter && typeof chapter.title === 'string' &&
+            [chapter.description, chapter.details, chapter.chapterText].every(optionalText)) &&
+        settings && typeof settings === 'object' && !Array.isArray(settings) && Object.values(settings).every(optionalText);
+}
+
 function readSavedStories() {
     try {
         const parsed = JSON.parse(localStorage.getItem(SAVED_STORIES_STORAGE) || '{}');
@@ -2400,7 +2444,7 @@ function buildStoryExportPayload() {
     };
 }
 
-function applyImportedStoryData(payload) {
+function applyImportedStoryData(payload, {prefetch = true, reportMissingSettings = true} = {}) {
     if (!payload || typeof payload !== 'object') {
         throw new Error('Import payload must be an object');
     }
@@ -2428,7 +2472,7 @@ function applyImportedStoryData(payload) {
         renderOutline();
         const initialIndex = outline[linkedIndex] ? linkedIndex : selectedIndex;
         if (initialIndex !== null) {
-            selectOutlineIndex(initialIndex, true, 'replace');
+            selectOutlineIndex(initialIndex, prefetch, 'replace');
         } else if (outline.length > 0) {
             updateChapterAnchor(null, 'replace');
             showMessageInChapterContainer('<div class="placeholder">Story imported. Select a chapter to view or generate.</div>');
@@ -2451,7 +2495,7 @@ function applyImportedStoryData(payload) {
 
     updatePlayButtonState();
 
-    if (missingSettings && missingSettings.length) {
+    if (reportMissingSettings && missingSettings && missingSettings.length) {
         logActivity(`⚠️ Missing settings in import data: ${missingSettings.join(', ')}`);
     }
 }

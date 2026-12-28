@@ -58,7 +58,7 @@ Story-specific endpoints are under /stories/{slug}/….
 • GET or HEAD /weaver redirects to /weaver/.
 • GET or HEAD /weaver/ serves the browser app from the installation's docs/ directory; the public assets (JavaScript, CSS, icons, prompts, schema, service worker) are served below the same prefix.
 • Unknown assets return 404; methods other than GET and HEAD return 405. No server configuration or story files are served by this route.
-• The browser app remains client-side. It uses its own OpenAI key in browser localStorage and can upload to the same server via the import endpoint. The original / and /storyindex.html routes remain the story index.
+• The browser app remains client-side. It uses its own OpenAI key in browser localStorage and can upload and load stories via the story server. The original / and /storyindex.html routes remain the story index.
 • Server-generated HTML uses a nonce-based Content Security Policy to prevent injected scripts in chapter Markdown from accessing SPA storage on the same origin.
 
 2.0 Import story (server-side creation)
@@ -69,6 +69,11 @@ Story-specific endpoints are under /stories/{slug}/….
     • Exports using Browser Voice or Realtime speech use the server's own speech model and voice for downloadable audio.
     • 400 Bad Request on invalid JSON/unsupported version.
     • 409 Conflict if story already exists.
+
+2.0 Export story to the SPA
+• GET /stories/{slug}/export.json returns the version 1 SPA export with the saved story settings, outline, character descriptions, and available chapter texts. A story with only a config can be loaded as a draft. The endpoint does not generate an outline or chapter text.
+• If importToken is configured, send it in the X-Story-Import-Token header. Cross-origin GET and OPTIONS are available in that configuration. Without a token, the SPA hosted on the same origin can load stories directly.
+• 401 Unauthorized if a configured key is missing or incorrect. 404 Not Found if the story does not exist.
 
 2.0 Global story index
 • GET /storyindex.html (or /storyindex)

@@ -1,6 +1,10 @@
 const fs = require('fs');
 const path = require('path');
-const {logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml, serveChapterImage, serveChapterImageGeneration, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage, serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_IMAGE_CHANGES, importStoryFromExport} = require('./storygen');
+const {
+    logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml,
+    serveChapterImage, serveChapterImageGeneration, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage,
+    serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_IMAGE_CHANGES, exportStoryForSpa, importStoryFromExport
+} = require('./storygen');
 
 function sendResponse(res, result) {
     if (res.destroyed || res.writableEnded) {
@@ -202,12 +206,13 @@ async function handleRequest(req, res, serverConfig) {
     res.once('close', () => clearTimeout(deadline));
     res.once('finish', () => clearTimeout(deadline));
 
-    // The browser SPA uses an explicit import token, not cookies. Allow
-    // cross-origin requests for this endpoint only when authentication is configured.
-    if (parts.length === 2 && serverConfig.importToken && (method === 'POST' || method === 'OPTIONS')) {
+    const isStoryExport = parts.length === 3 && parts[2] === 'export.json';
+    const transferMethod = isStoryExport ? 'GET' : parts.length === 2 ? 'POST' : null;
+    // The browser SPA uses an explicit token for cross-origin transfers.
+    if (transferMethod && serverConfig.importToken && (method === transferMethod || method === 'OPTIONS')) {
         res.setHeader('Access-Control-Allow-Origin', '*');
         if (method === 'OPTIONS') {
-            res.setHeader('Access-Control-Allow-Methods', 'POST');
+            res.setHeader('Access-Control-Allow-Methods', transferMethod);
             res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Story-Import-Token');
             res.statusCode = 204;
             res.end();
@@ -216,6 +221,12 @@ async function handleRequest(req, res, serverConfig) {
     }
 
     try {
+        if (isStoryExport && method === 'GET') {
+            if (serverConfig.importToken && req.headers['x-story-import-token'] !== serverConfig.importToken) {
+                return sendResponse(res, {statusCode: 401, headers: {'Cache-Control': 'no-store'}, body: 'Unauthorized'});
+            }
+            return sendResponse(res, await exportStoryForSpa(slug, serverConfig));
+        }
         if (method === 'POST' && parts.length === 2) {
             if (serverConfig.importToken) {
                 const token = req.headers['x-story-import-token'];
