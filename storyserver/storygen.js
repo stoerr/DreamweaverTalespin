@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage} = require('./openai');
-const {playlist, audioResponse, runTool, publishCharacterSheet, publishMp3} = require('./media');
+const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
 const normalizeChapterBody = require('../docs/chapter-body');
 
 const DEFAULT_CHAT_MODEL = 'gpt-5.1';
@@ -10,6 +10,8 @@ const DEFAULT_TEMPERATURE = 1;
 const DEFAULT_TTS_MODEL = 'tts-1';
 const DEFAULT_VOICE = 'alloy';
 const DEFAULT_IMAGE_MODEL = 'gpt-image-2.5-flare';
+const DEFAULT_IMAGE_QUALITY = 'low';
+const DEFAULT_IMAGE_SIZE = '1008x672';
 const MAX_IMAGE_REFERENCES = 16;
 const STORIES_DIR = path.resolve(process.cwd(), 'stories');
 
@@ -105,7 +107,7 @@ function parseOutline(text) {
 }
 
 const NAMED_CHARACTER_SHEET = /^character([0-9]{3,16})[A-Z][A-Za-z0-9]{0,123}\.jpg$/;
-const MAX_CHARACTER_SHEET_CHANGES = 2000;
+const MAX_IMAGE_CHANGES = 2000;
 
 function characterSheetFilename(index, name) {
     const slug = name.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss')
@@ -285,6 +287,8 @@ function normalizeStoryConfig(raw, serverConfig) {
         ttsModel: config.ttsModel || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
         voice: config.voice || serverConfig.voice || DEFAULT_VOICE,
         imageModel: config.imageModel || serverConfig.imageModel || DEFAULT_IMAGE_MODEL,
+        imageQuality: config.imageQuality || serverConfig.imageQuality || DEFAULT_IMAGE_QUALITY,
+        imageSize: config.imageSize || serverConfig.imageSize || DEFAULT_IMAGE_SIZE,
         ttsInstructions: config.ttsInstructions || '',
         serviceTier: config.serviceTier || config.service_tier || serverConfig.serviceTier || null,
         maxTokens: config.maxTokens || config.max_completion_tokens || null
@@ -607,7 +611,6 @@ async function ensureOutline(slug, paths, storyConfig) {
         const body = JSON.stringify(generated, null, 2);
         await writeFileAtomic(paths.outline, body, 'utf8');
         backgroundGenerateCover(slug, paths, storyConfig, generated);
-        backgroundGenerateChapterImages(slug, paths, storyConfig, generated);
         logInfo('Finished outline for story ' + slug);
         return {status: 'ready', outline: generated, content: body};
     });
@@ -979,6 +982,30 @@ function characterSheetJobKey(slug, filename) {
     return 'character-sheet:' + slug + ':' + filename;
 }
 
+async function generateStoryImage(file, prompt, storyConfig, references, caption) {
+    const dimensions = /^([1-9][0-9]{0,3})x([1-9][0-9]{0,3})$/i.exec(storyConfig.imageSize);
+    const width = Number(dimensions?.[1]);
+    const height = Number(dimensions?.[2]);
+    if (!dimensions || Math.max(width, height) > 3840) {
+        throw new Error('Invalid imageSize. Use WIDTHxHEIGHT with both dimensions from 1 to 3840 pixels.');
+    }
+    const {imageModel: model, imageQuality: quality} = storyConfig;
+    const apiWidth = Math.ceil(width / 16) * 16;
+    const apiHeight = Math.ceil(height / 16) * 16;
+    const pixels = apiWidth * apiHeight;
+    const supportsCustomSize = /^gpt-image-2(?:\.[56]-(?:flare|sunburst))?(?:-|$)/.test(model);
+    let size = width === height ? '1024x1024' : width > height ? '1536x1024' : '1024x1536';
+    if (supportsCustomSize && pixels >= 655360 && pixels <= 8294400 && Math.max(apiWidth, apiHeight) <= 3 * Math.min(apiWidth, apiHeight)) {
+        size = apiWidth + 'x' + apiHeight;
+    }
+    const image = await generateImage(prompt, {model, quality, size, references});
+    if (!caption && size === width + 'x' + height) {
+        await writeFileAtomic(file, image);
+    } else {
+        await publishImage(file, image, {width, height, caption});
+    }
+}
+
 async function ensureCharacterSheet(slug, paths, storyConfig, outline, character, number, {regenerate = false, changes = ''} = {}) {
     const filename = characterSheetFilename(number, character.name);
     const file = path.join(paths.charactersDir, filename);
@@ -990,21 +1017,25 @@ async function ensureCharacterSheet(slug, paths, storyConfig, outline, character
         const currentSheet = regenerate && await fileExists(file);
         const referenceFile = currentSheet ? file : paths.legacyCharacterSheet(number);
         const references = (currentSheet || await fileExists(referenceFile)) ? [await fs.promises.readFile(referenceFile)] : [];
+        const localCaption = await canRenderImageCaption();
+        const captionInstruction = localCaption
+            ? 'Leave the bottom 12 percent clear for a caption to be added later. Do not render text.'
+            : 'Include one readable caption centered near the bottom, inset from the edges. Its exact text must be ' +
+                JSON.stringify(name.replace(/[\u0000\r\n\t]+/g, ' ')) + '. Do not include any other text.';
         const prompt = [
-            'Create a landscape character design sheet for a book illustration in warm pastel colors with a gentle style.',
-            'Arrange a full-body front view, a full-body three-quarter view and a face close-up side by side on a neutral backdrop.',
-            'Leave the bottom 12 percent of the image clear for a caption to be added later.',
-            'Keep identifying features, proportions, clothing, and colors consistent in each view. No text or other characters.',
+            'Create a character design sheet for a book illustration in warm pastel colors with a gentle style.',
+            'Arrange a full-body front view, a full-body three-quarter view and a face close-up clearly on a neutral backdrop, fitting the image proportions.',
+            'Keep identifying features, proportions, clothing, and colors consistent in each view. Do not show any other characters.',
             ...(references.length ? ['Use the attached sheet as the visual reference. Preserve the character’s appearance and visual style except where the requested changes specify otherwise.'] : []),
             'Story: ' + (outline.title || storyConfig.title || slug),
             'Story context: ' + (outline.description || ''),
             'Character: ' + name,
             'Description: ' + character.description,
-            ...(changes ? ['Apply the following requested visual changes consistently across the views. These changes take precedence over the existing visual details:', changes] : [])
+            ...(changes ? ['Apply the following requested visual changes consistently across the views. These changes take precedence over the existing visual details:', changes] : []),
+            captionInstruction
         ].join('\n');
         logInfo('Generating character sheet ' + number + ' for story ' + slug);
-        const image = await generateImage(prompt, {model: storyConfig.imageModel, size: '1536x1024', references});
-        await publishCharacterSheet(file, image, name);
+        await generateStoryImage(file, prompt, storyConfig, references, localCaption ? name : undefined);
         logInfo('Finished character sheet ' + number + ' for story ' + slug);
     }).catch(error => {
         logError('Failed generating character sheet ' + number + ' for story ' + slug, error);
@@ -1041,18 +1072,20 @@ async function loadCharacterSheetReferences(paths, characters) {
     const gridSize = Math.ceil(files.length / MAX_IMAGE_REFERENCES);
     const grids = [];
     try {
+        // Keep a snapshot even if a character sheet is replaced while the grids are rendered.
+        const links = await Promise.allSettled(files.map((file, index) =>
+            fs.promises.link(file, path.join(dir, 'sheet-' + (index + 1) + '.jpg'))));
+        const failedLink = links.find(result => result.status === 'rejected');
+        if (failedLink) throw failedLink.reason;
         for (let offset = 0; offset < files.length; offset += gridSize) {
-            const batch = files.slice(offset, offset + gridSize);
-            await Promise.all(batch.map((file, index) =>
-                fs.promises.symlink(file, path.join(dir, 'sheet-' + (offset + index + 1) + '.jpg'))));
-            const frames = batch.length;
+            const frames = Math.min(gridSize, files.length - offset);
             const columns = Math.ceil(Math.sqrt(frames));
             const rows = Math.ceil(frames / columns);
             const width = Math.max(6, Math.floor(Math.min(384, 1536 / Math.max(columns, rows)) / 6) * 6);
             const height = width * 2 / 3;
             const grid = path.join(dir, grids.length + '.jpg');
             await runTool('ffmpeg', [
-                '-nostdin', '-loglevel', 'error', '-start_number', String(offset + 1), '-i', 'sheet-%d.jpg',
+                '-nostdin', '-loglevel', 'error', '-reinit_filter', '0', '-start_number', String(offset + 1), '-i', 'sheet-%d.jpg',
                 '-vf', `scale=${width}:${height},tile=${columns}x${rows}:nb_frames=${frames}:padding=4:color=white`,
                 '-frames:v', '1', '-update', '1', grid
             ], dir);
@@ -1064,7 +1097,7 @@ async function loadCharacterSheetReferences(paths, characters) {
     }
 }
 
-function ensureCover(slug, paths, storyConfig, outline, regenerate = false) {
+function ensureCover(slug, paths, storyConfig, outline, {regenerate = false, changes = ''} = {}) {
     const started = Date.now();
     const key = 'cover:' + slug;
     return generateOnce(key, async () => {
@@ -1084,14 +1117,14 @@ function ensureCover(slug, paths, storyConfig, outline, regenerate = false) {
             meta.push(...characters.map((character, index) =>
                 (index + 1) + '. ' + [character.name, character.description].filter(Boolean).join(': ')));
         }
+        if (changes) meta.push('Additional visual direction for this cover:', changes);
         const prompt = 'Cover art for a book, warm pastel colors, gentle illustration, no text. ' +
             'Create the image for the book, not an image of the book itself. ' +
             'Use an appropriate image for the following story info:\n' + meta.join('\n');
         await ensureCharacterSheets(slug, paths, storyConfig, outline, characters);
         const references = await loadCharacterSheetReferences(paths, characters);
         logInfo('Generating cover for story ' + slug);
-        const img = await generateImage(prompt, {model: storyConfig.imageModel, size: '1024x1024', references});
-        await writeFileAtomic(paths.cover, img);
+        await generateStoryImage(paths.cover, prompt, storyConfig, references);
         logInfo('Finished cover for story ' + slug);
     }).catch(e => {
         logError('Failed generating cover for story ' + slug + ' after ' + (Date.now() - started) + ' ms', e);
@@ -1099,30 +1132,23 @@ function ensureCover(slug, paths, storyConfig, outline, regenerate = false) {
     });
 }
 
-function backgroundGenerateCover(slug, paths, storyConfig, outline, regenerate = false) {
+function backgroundGenerateCover(slug, paths, storyConfig, outline, options) {
     if (jobs.has('cover:' + slug)) return;
-    ensureCover(slug, paths, storyConfig, outline, regenerate).catch(() => {}); // ensureCover logs failures.
+    ensureCover(slug, paths, storyConfig, outline, options).catch(() => {}); // ensureCover logs failures.
 }
 
 const chapterImageQueues = new Map();
 
-function backgroundGenerateChapterImages(slug, paths, storyConfig, outline) {
-    if (!outline?.chapters?.length || chapterImageQueues.has(slug)) return;
+function backgroundGenerateChapterImages(slug, paths, storyConfig, outline, characters) {
+    if (chapterImageQueues.has(slug)) return;
     const pending = new Set(outline.chapters.map((_, index) => index + 1));
     chapterImageQueues.set(slug, pending);
-    generateChapterImages(slug, paths, storyConfig, outline, pending)
+    generateChapterImages(slug, paths, storyConfig, outline, characters, pending)
         .catch(error => logError('Chapter images unavailable for story ' + slug, error))
         .finally(() => chapterImageQueues.delete(slug));
 }
 
-async function generateChapterImages(slug, paths, storyConfig, outline, pending) {
-    for (const index of pending) {
-        if (await fileExists(paths.chapterImage(index))) pending.delete(index);
-    }
-    if (!pending.size) return;
-
-    const characters = storyCharacters(outline);
-    await ensureCharacterSheets(slug, paths, storyConfig, outline, characters);
+async function generateChapterImages(slug, paths, storyConfig, outline, characters, pending) {
     const references = await loadCharacterSheetReferences(paths, characters);
     const characterList = characters.map((character, index) =>
         (index + 1) + '. ' + [character.name, character.description].filter(Boolean).join(': '));
@@ -1133,7 +1159,7 @@ async function generateChapterImages(slug, paths, storyConfig, outline, pending)
             const excerpt = await fileExists(paths.chapterFile(index))
                 ? (await readChapter(paths, index, outline, false)).slice(0, 6000) : '';
             const prompt = [
-                'Create a landscape interior illustration for this specific book chapter in warm pastel colors with a gentle style.',
+                'Create an interior illustration for this specific book chapter in warm pastel colors with a gentle style.',
                 'Show one representative scene from the chapter. Use its setting and action, and include only characters present in that scene.',
                 'Create a single full-bleed illustration without text, captions, book mockups, or reference-sheet panels.',
                 'Book: ' + (outline.title || storyConfig.title || slug),
@@ -1147,8 +1173,7 @@ async function generateChapterImages(slug, paths, storyConfig, outline, pending)
                 ] : [])
             ].join('\n');
             logInfo('Generating image for chapter ' + index + ' of story ' + slug);
-            const image = await generateImage(prompt, {model: storyConfig.imageModel, size: '1536x1024', references});
-            await writeFileAtomic(paths.chapterImage(index), image);
+            await generateStoryImage(paths.chapterImage(index), prompt, storyConfig, references);
             logInfo('Finished image for chapter ' + index + ' of story ' + slug);
         } catch (error) {
             logError('Failed generating image for chapter ' + index + ' of story ' + slug, error);
@@ -1161,19 +1186,44 @@ async function generateChapterImages(slug, paths, storyConfig, outline, pending)
 async function serveChapterImage(slug, index, serverConfig, method) {
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
     if (!await fileExists(paths.config)) return buildMissing();
-    const queue = chapterImageQueues.get(slug);
-    const pending = queue?.has(index);
+    const pending = chapterImageQueues.get(slug)?.has(index);
     const file = paths.chapterImage(index);
     if (await fileExists(file)) {
         if (method === 'HEAD') return {statusCode: 200, headers: {'Content-Type': 'image/jpeg'}};
-        return buildImageResponse(await fs.promises.readFile(file));
+        const response = buildImageResponse(await fs.promises.readFile(file));
+        response.headers['Cache-Control'] = 'no-cache';
+        return response;
     }
-    if (pending) return buildPendingImage();
-    if (method === 'HEAD' || queue) return buildMissing();
+    return pending ? buildPendingImage() : buildMissing();
+}
+
+async function serveChapterImageGeneration(slug, serverConfig, method) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    if (!await fileExists(paths.config)) return buildMissing();
+    if (method === 'GET') {
+        const pending = [...(chapterImageQueues.get(slug) || [])];
+        const files = await fs.promises.readdir(paths.chaptersDir).catch(error => {
+            if (error.code === 'ENOENT') return [];
+            throw error;
+        });
+        const entries = await Promise.all(files.filter(file => /^[0-9]{3,}\.jpg$/.test(file)).map(async file => [
+            Number.parseInt(file, 10), await getImageVersion(path.join(paths.chaptersDir, file))
+        ]));
+        return {statusCode: 200, headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store'},
+            body: JSON.stringify({pending, versions: Object.fromEntries(entries)})};
+    }
+    if (chapterImageQueues.has(slug)) return buildPendingImage();
     const outline = await loadOutline(paths);
     const storyConfRaw = await loadStoryConfig(paths);
-    if (!storyConfRaw || !outline?.chapters?.[index - 1]) return buildMissing();
-    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
+    if (!storyConfRaw || !outline?.chapters?.length) return buildMissing();
+    const characters = storyCharacters(outline);
+    const sheets = characters.map((character, i) => characterSheetFilename(i + 1, character.name));
+    const ready = await Promise.all(sheets.map(file => fileExists(path.join(paths.charactersDir, file))));
+    if (chapterImageQueues.has(slug)) return buildPendingImage();
+    if (ready.includes(false) || sheets.some(file => jobs.has(characterSheetJobKey(slug, file)))) {
+        return buildConflict('Wait for the character sheets to finish before generating chapter images.');
+    }
+    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, characters);
     return buildPendingImage();
 }
 
@@ -1237,7 +1287,7 @@ async function getImageVersion(file) {
     }
 }
 
-async function serveCoverGeneration(slug, serverConfig, method) {
+async function serveCoverGeneration(slug, serverConfig, method, changes = '') {
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
     const storyConfRaw = await loadStoryConfig(paths);
     if (!storyConfRaw) return buildMissing();
@@ -1247,7 +1297,8 @@ async function serveCoverGeneration(slug, serverConfig, method) {
     if (!regenerate && jobs.has('cover:' + slug)) return buildPendingImage();
     const version = await getImageVersion(paths.cover);
     if (regenerate) {
-        backgroundGenerateCover(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, true);
+        if (changes && jobs.has('cover:' + slug)) return buildConflict('Cover generation in progress');
+        backgroundGenerateCover(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, {regenerate: true, changes});
     }
     return buildImageGenerationResponse(version, regenerate);
 }
@@ -1328,42 +1379,74 @@ async function servePlaylist(slug, serverConfig) {
     return buildPlaylistResponse(playlist(outline, prefix));
 }
 
-function renderChapterImage(slug, index, ready, thumbnail = false) {
+function renderChapterImage(slug, index, version, thumbnail = false) {
     const url = '/stories/' + slug + '/chapters/' + index + '.jpg';
-    const source = ready ? 'src="' + url + '"' : 'hidden data-chapter-image="' + url + '"';
+    const source = version ? 'src="' + url + '?v=' + version + '"' : 'hidden';
     const layout = thumbnail ? 'chapter-image-thumbnail float-sm-start me-sm-3 mb-2' : 'w-100 mb-3';
-    return '<img ' + source + ' class="img-fluid rounded ' + layout + '" alt="Illustration for chapter ' + index + '">';
+    return '<img ' + source + ' data-chapter-image="' + url + '" data-chapter-index="' + index + '" data-version="' +
+        (version || '') + '" class="img-fluid rounded ' + layout + '" alt="Illustration for chapter ' + index + '">';
 }
 
 const CHAPTER_IMAGE_SCRIPT = `
     function loadChapterImages() {
-        document.querySelectorAll('img[data-chapter-image]').forEach(image => {
-            const url = image.dataset.chapterImage;
-            const status = image.parentElement.querySelector('[data-chapter-image-status]');
-            const unavailable = () => { if (status) status.textContent = 'Chapter image unavailable.'; };
-            async function poll() {
-                try {
-                    const response = await fetch(url, {method: 'HEAD', cache: 'no-store'});
-                    if (response.status === 202) {
-                        setTimeout(poll, 4000);
-                        return;
-                    }
-                    if (!response.ok) {
-                        unavailable();
-                        return;
-                    }
-                    image.addEventListener('load', () => {
-                        image.hidden = false;
-                        if (status) status.remove();
-                    }, {once: true});
-                    image.addEventListener('error', unavailable, {once: true});
-                    image.src = url;
-                } catch (error) {
-                    unavailable();
+        const images = [...document.querySelectorAll('img[data-chapter-image]')];
+        if (!images.length) return;
+        const button = document.getElementById('generate-chapter-images');
+        const status = document.getElementById('chapter-image-status');
+        const endpoint = '/stories/' + slug + '/chapter-image-generation';
+        const progress = button ? 'Generating chapter images…' : 'Generating chapter image…';
+
+        async function poll(previousVersions) {
+            try {
+                const response = await fetch(endpoint, {cache: 'no-store'});
+                if (!response.ok) throw new Error('Chapter image status unavailable');
+                const {pending, versions} = await response.json();
+                const pendingChapters = new Set(pending);
+                const active = images.some(image => pendingChapters.has(Number(image.dataset.chapterIndex)));
+                const results = await Promise.allSettled(images.map(async image => {
+                    const version = versions[image.dataset.chapterIndex];
+                    if (!version || version === image.dataset.version) return;
+                    const replacement = new Image();
+                    replacement.src = image.dataset.chapterImage + '?v=' + encodeURIComponent(version);
+                    await replacement.decode();
+                    image.src = replacement.src;
+                    image.dataset.version = version;
+                    image.hidden = false;
+                }));
+                if (active) {
+                    status.textContent = progress;
+                    setTimeout(() => poll(previousVersions), 4000);
+                    return;
                 }
+                const unchanged = previousVersions && images.some((image, index) => image.dataset.version === previousVersions[index]);
+                const failedToLoad = results.some(result => result.status === 'rejected');
+                status.textContent = unchanged || failedToLoad ? 'Some chapter images could not be updated.' : '';
+                if (button && images.every(image => image.dataset.version)) button.textContent = 'Regenerate chapter images';
+            } catch (error) {
+                status.textContent = 'Could not load chapter image status.';
             }
-            poll();
+            if (button) button.disabled = false;
+        }
+
+        if (button) button.addEventListener('click', async () => {
+            button.disabled = true;
+            status.textContent = progress;
+            const previousVersions = images.map(image => image.dataset.version);
+            try {
+                const response = await fetch(endpoint, {method: 'POST', headers: {'X-Story-Action': 'generate-chapter-images'}});
+                if (response.status === 409) {
+                    status.textContent = await response.text();
+                    button.disabled = false;
+                    return;
+                }
+                if (response.status !== 202) throw new Error('Chapter image generation was not accepted');
+                await poll(previousVersions);
+            } catch (error) {
+                status.textContent = 'Could not start chapter image generation.';
+                button.disabled = false;
+            }
         });
+        poll();
     }
 `;
 
@@ -1417,18 +1500,14 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         const previewVersion = character.version || character.portraitVersion;
         const previewUrl = character.version ? sheetUrl : '/stories/' + safeSlug + '/characters/' + (index + 1) + '.jpg';
         const source = previewVersion ? ' src="' + previewUrl + '?v=' + previewVersion + '"' : '';
-        const changesId = 'character-sheet-changes-' + (index + 1);
         return '<div class="character-card p-3 mb-2 rounded" data-image-generation="' + sheetUrl + '/generation"' +
             ' data-image-path="' + sheetUrl + '" data-image-kind="character sheet" data-action="regenerate-character-sheet">' +
             '<div><button class="artwork-zoom character-sheet rounded" type="button" aria-label="Enlarge character sheet for ' + name + '"' +
             (previewVersion ? '' : ' hidden') + '><img' + source + ' alt="Character sheet for ' + name + '"></button></div>' +
             '<div><strong>' + name + '</strong> ' + xmlEscape(character.description) +
-            '<div class="mt-2"><label class="form-label small mb-1" for="' + changesId + '">Changes to the image (optional)</label>' +
-            '<textarea id="' + changesId + '" class="form-control form-control-sm mb-2" rows="2" maxlength="' +
-            MAX_CHARACTER_SHEET_CHANGES + '" data-image-changes></textarea>' +
-            '<button class="btn btn-pastel btn-sm" type="button" disabled data-regenerate-image data-version="' +
+            '<div class="mt-2"><button class="btn btn-pastel btn-sm" type="button" disabled data-regenerate-image data-version="' +
             (character.version || '') + '" aria-label="Regenerate character sheet for ' + name + '">Regenerate character sheet</button>' +
-            '<p class="text-muted small mb-0" role="status">' + (character.version ? '' : 'Generating character sheet…') + '</p></div></div></div>';
+            '<p class="text-muted small mb-0" role="status" data-image-status>' + (character.version ? '' : 'Generating character sheet…') + '</p></div></div></div>';
     }).join('') : '';
 
     var storyIdea = xmlEscape(config.storyIdea || '');
@@ -1449,12 +1528,20 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
     const coverControls = hasOutline ?
         '<button class="btn btn-pastel" type="button" data-regenerate-image data-version="' + (coverVersion || '') + '" disabled>' +
         (hasCover ? 'Regenerate cover' : 'Generate cover') + '</button>' : '';
-    const coverStatus = hasOutline ? '<p class="text-muted small mb-0" role="status">' +
+    const coverStatus = hasOutline ? '<p class="text-muted small mb-0" role="status" data-image-status>' +
         (hasCover ? '' : 'Generating cover…') + '</p>' : '';
     const coverGeneration = hasOutline ? ' data-image-generation="/stories/' + safeSlug + '/cover-generation"' +
         ' data-image-path="' + coverPath + '" data-image-kind="cover" data-action="regenerate-cover"' : '';
     const artworkDialog = coverHtml ? '<dialog id="artwork-dialog" aria-label="Enlarged image">' +
         '<button type="button" aria-label="Close enlarged image"><img alt=""></button></dialog>' : '';
+    const chapterControls = chapterImages.length ? '<button id="generate-chapter-images" class="btn btn-pastel" type="button" disabled>' +
+        (chapterImages.every(Boolean) ? 'Regenerate chapter images' : 'Generate chapter images') + '</button>' : '';
+    const promptDialog = hasOutline ? '<dialog id="image-prompt-dialog" class="rounded shadow p-3" aria-labelledby="image-prompt-title">' +
+        '<h2 id="image-prompt-title" class="h5"></h2>' +
+        '<label for="image-prompt" class="form-label">Additional prompt (optional)</label>' +
+        '<textarea id="image-prompt" class="form-control" rows="3" maxlength="' + MAX_IMAGE_CHANGES + '" autofocus></textarea>' +
+        '<div class="d-flex justify-content-end gap-2 mt-3"><button class="btn btn-outline-secondary" type="button" data-cancel>Cancel</button>' +
+        '<button class="btn btn-primary" type="button" data-confirm>Generate</button></div></dialog>' : '';
 
     var socialMeta = '';
     if (hasCover) {
@@ -1484,6 +1571,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '.artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;} .artwork-zoom img{display:block;width:100%;height:auto;}' +
         '.character-sheet{width:100%;} .story-cover{width:min(320px,100%);}' +
         '.chapter-image-thumbnail{width:min(12rem,100%);}' +
+        '#image-prompt-dialog{width:min(28rem,calc(100% - 2rem));border:0;} #image-prompt-dialog::backdrop{background:rgba(0,0,0,.4);}' +
         '#artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden;} #artwork-dialog::backdrop{background:rgba(0,0,0,.85);}' +
         '#artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out;} #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain;}</style>' +
         '</head><body>' +
@@ -1501,8 +1589,10 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/audio/' + safeSlug + '.m3u">Playlist (m3u)</a>' +
         '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/audio/' + safeSlug + '.zip">Download all audio (zip)</a>' +
         coverControls +
+        chapterControls +
         '</div>' +
         coverStatus +
+        (chapterControls ? '<p id="chapter-image-status" class="text-muted small mb-0" role="status"></p>' : '') +
         '<div class="clearfix"></div>' +
         '</div>' +
         '</div>' +
@@ -1519,6 +1609,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '</div>' +
         '</div>' +
         artworkDialog +
+        promptDialog +
         '<script nonce="' + nonce + '">' +
         '(function(){' +
         'var slug="' + safeSlug + '";' +
@@ -1527,15 +1618,25 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         'function setStatus(msg,cls){statusEl.textContent=msg;statusEl.className="mb-3 "+(cls||"text-muted small");}' +
         'function poll(){setStatus("Generating outline...","text-info");fetch("/stories/"+slug+"/outline.json").then(function(r){if(r.status===200){r.json().then(function(){location.reload();});return;}if(r.status===202){setTimeout(poll,1500);return;}setStatus("Failed: "+r.status+" "+r.statusText,"text-danger");}).catch(function(e){setStatus("Error: "+e.message,"text-danger");});}' +
         'if(btn){btn.addEventListener("click",function(){poll();});}' +
-        `document.querySelectorAll('[data-image-generation]').forEach(container => {
+        `const promptDialog = document.getElementById('image-prompt-dialog');
+        const promptInput = promptDialog?.querySelector('textarea');
+        let confirmPrompt;
+        if (promptDialog) {
+            promptDialog.querySelector('[data-cancel]').addEventListener('click', () => promptDialog.close());
+            promptDialog.querySelector('[data-confirm]').addEventListener('click', () => {
+                const changes = promptInput.value;
+                promptDialog.close();
+                confirmPrompt(changes);
+            });
+        }
+        document.querySelectorAll('[data-image-generation]').forEach(container => {
             const regenerate = container.querySelector('[data-regenerate-image]');
             const preview = container.querySelector('.artwork-zoom');
             const image = preview.querySelector('img');
-            const status = container.querySelector('[role="status"]');
-            const changes = container.querySelector('[data-image-changes]');
+            const status = container.querySelector('[data-image-status]');
             const {imageGeneration, imagePath, imageKind, action} = container.dataset;
             let displayedVersion = regenerate.dataset.version || null;
-            let submittedChanges;
+            let draft = '';
 
             async function pollImage(previousVersion, waitingForImage = false) {
                 try {
@@ -1561,7 +1662,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                         status.textContent = 'Could not generate the ' + imageKind + '. Try again.';
                     } else {
                         status.textContent = version ? '' : 'No ' + imageKind + ' available.';
-                        if (waitingForImage && version && changes && changes.value === submittedChanges) changes.value = '';
+                        if (waitingForImage && version) draft = '';
                     }
                 } catch (error) {
                     status.textContent = 'Could not load the ' + imageKind + '. Try again.';
@@ -1569,7 +1670,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 regenerate.disabled = false;
             }
 
-            regenerate.addEventListener('click', async () => {
+            async function requestImage(changes) {
+                draft = changes;
                 regenerate.disabled = true;
                 status.textContent = 'Generating ' + imageKind + '…';
                 try {
@@ -1577,25 +1679,29 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                         method: 'POST',
                         headers: {'X-Story-Action': action}
                     };
-                    const draft = changes?.value;
-                    if (draft?.trim()) {
+                    if (changes.trim()) {
                         options.headers['Content-Type'] = 'application/json';
-                        options.body = JSON.stringify({changes: draft.trim()});
+                        options.body = JSON.stringify({changes: changes.trim()});
                     }
                     const response = await fetch(imageGeneration, options);
                     if (response.status === 409) {
-                        status.textContent = 'A character sheet is already being generated. Your changes are still in the field.';
+                        status.textContent = 'The ' + imageKind + ' is already being generated. Your prompt is saved for a retry.';
                         regenerate.disabled = false;
                         return;
                     }
                     if (response.status !== 202) throw new Error('Image generation was not accepted');
                     const {version} = await response.json();
-                    submittedChanges = draft;
                     await pollImage(version, true);
                 } catch (error) {
                     status.textContent = 'Could not start ' + imageKind + ' generation. Try again.';
                     regenerate.disabled = false;
                 }
+            }
+            regenerate.addEventListener('click', () => {
+                promptDialog.querySelector('h2').textContent = regenerate.getAttribute('aria-label') || regenerate.textContent;
+                promptInput.value = draft;
+                confirmPrompt = requestImage;
+                promptDialog.showModal();
             });
             pollImage(displayedVersion);
         });
@@ -1618,7 +1724,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '</body></html>';
 }
 
-function buildChapterHtml(slug, chapterIndex, imageReady, nonce) {
+function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
     var safeSlug = xmlEscape(slug);
     var idx = chapterIndex;
     var prev = idx > 1 ? '<a class="btn btn-outline-primary me-2" href="/stories/' + safeSlug + '/chapters/' + (idx - 1) + '.html">&laquo; Previous</a>' : '';
@@ -1639,8 +1745,8 @@ function buildChapterHtml(slug, chapterIndex, imageReady, nonce) {
         '<div class="d-flex align-items-center">' + prev + next + '</div>' +
         '</div>' +
         '<div id="status" class="text-muted mb-2 small">Loading chapter...</div>' +
-        '<div>' + renderChapterImage(safeSlug, idx, imageReady) +
-        (imageReady ? '' : '<p class="text-muted small" role="status" data-chapter-image-status>Generating chapter image…</p>') + '</div>' +
+        '<div>' + renderChapterImage(safeSlug, idx, imageVersion) +
+        '<p id="chapter-image-status" class="text-muted small mb-0" role="status"></p></div>' +
         '<div id="chapter-content" class="chapter-body"></div>' +
         '</div>' +
         '</div>' +
@@ -1747,7 +1853,6 @@ async function serveStoryIndex(slug, serverConfig) {
     const characters = storyCharacters(outline);
     const coverVersion = await getImageVersion(paths.cover);
     if (outline) {
-        backgroundGenerateChapterImages(slug, paths, storyConfig, outline);
         if (coverVersion) {
             ensureCharacterSheets(slug, paths, storyConfig, outline, characters).catch(error => {
                 logError('Character sheets unavailable for story ' + slug, error);
@@ -1762,7 +1867,7 @@ async function serveStoryIndex(slug, serverConfig) {
         const portraitVersion = version ? null : await getImageVersion(paths.legacyCharacterSheet(number));
         return {...character, version, portraitVersion};
     }));
-    const chapterImages = await Promise.all((outline?.chapters || []).map((_, index) => fileExists(paths.chapterImage(index + 1))));
+    const chapterImages = await Promise.all((outline?.chapters || []).map((_, index) => getImageVersion(paths.chapterImage(index + 1))));
     const nonce = randomBytes(18).toString('base64');
     const html = buildIndexHtml(slug, storyConfig, outline, coverVersion, characterPreviews, chapterImages, serverConfig.baseUrl, nonce);
     return buildHtmlResponse(html, nonce);
@@ -1775,10 +1880,9 @@ async function serveChapterHtml(slug, chapterIndex, serverConfig) {
     if (!storyConfRaw) return buildMissing();
     const outline = await loadOutline(paths);
     if (outline && (!outline.chapters || outline.chapters.length < chapterIndex)) return buildMissing();
-    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
-    const imageReady = await fileExists(paths.chapterImage(chapterIndex));
+    const imageVersion = await getImageVersion(paths.chapterImage(chapterIndex));
     const nonce = randomBytes(18).toString('base64');
-    const html = buildChapterHtml(slug, chapterIndex, imageReady, nonce);
+    const html = buildChapterHtml(slug, chapterIndex, imageVersion, nonce);
     return buildHtmlResponse(html, nonce);
 }
 
@@ -1893,11 +1997,14 @@ module.exports = {
     serveCoverGeneration,
     serveCharacterSheet,
     serveCharacterSheetGeneration,
-    MAX_CHARACTER_SHEET_CHANGES,
+    MAX_IMAGE_CHANGES,
     serveStoryIndex,
     serveChapterHtml,
     serveChapterImage,
+    serveChapterImageGeneration,
     serveStoryList,
     importStoryFromExport,
+    DEFAULT_IMAGE_QUALITY,
+    DEFAULT_IMAGE_SIZE,
     STORIES_DIR
 };
