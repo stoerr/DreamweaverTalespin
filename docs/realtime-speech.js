@@ -335,6 +335,90 @@
         }
     }
 
+    // The production player uses an actual HTMLMediaElement, so the browser
+    // can route platform audio focus, media keys and headset controls to it.
+    // Reuse the same element across paragraphs (including pause/resume).
+    class MediaElementPlayer {
+        constructor(audio, buffers, onPause, onPlay) {
+            this.audio = audio;
+            this.url = URL.createObjectURL(wavBlob(buffers));
+            this.closed = false;
+            this.finished = false;
+            this.command = 0;
+            this.done = new Promise((resolve, reject) => {
+                this.resolve = resolve;
+                this.reject = reject;
+            });
+            // An error may arrive before the playback loop starts waiting.
+            this.done.catch(() => {});
+            this.onEnded = () => {
+                if (audio.ended) this.finish();
+            };
+            this.onError = () => {
+                if (audio.error) this.finish(new Error('Audio element error ' + audio.error.code));
+            };
+            // Also handle the browser's default media controls if no action
+            // handler was delivered. Ignore pending events from the old source.
+            this.onPause = () => {
+                if (!this.closed && !this.finished && audio.paused && !audio.ended && !audio.error) onPause();
+            };
+            this.onPlay = () => {
+                if (!this.closed && !this.finished && !audio.paused) onPlay();
+            };
+            audio.addEventListener('ended', this.onEnded);
+            audio.addEventListener('error', this.onError);
+            audio.addEventListener('pause', this.onPause);
+            audio.addEventListener('play', this.onPlay);
+            audio.src = this.url;
+        }
+
+        finish(error) {
+            if (this.finished) return;
+            this.finished = true;
+            if (error) this.reject(error);
+            else this.resolve();
+        }
+
+        setPaused(paused) {
+            if (this.closed || this.finished) return;
+            const command = ++this.command;
+            if (paused) {
+                this.audio.pause();
+            } else {
+                // A pause or stop may interrupt a pending play() promise. Such
+                // a stale rejection is not an error in the new playback state.
+                const fail = error => {
+                    if (!this.closed && command === this.command) this.finish(error);
+                };
+                try { Promise.resolve(this.audio.play()).catch(fail); }
+                catch (error) { fail(error); }
+            }
+        }
+
+        progress() {
+            const duration = this.audio.duration;
+            return Number.isFinite(duration) && duration > 0
+                ? Math.max(0, Math.min(1, this.audio.currentTime / duration)) : 0;
+        }
+
+        close({keepSource = false} = {}) {
+            if (this.closed) return;
+            this.closed = true;
+            const audio = this.audio;
+            audio.removeEventListener('ended', this.onEnded);
+            audio.removeEventListener('error', this.onError);
+            audio.removeEventListener('pause', this.onPause);
+            audio.removeEventListener('play', this.onPlay);
+            audio.pause();
+            if (!keepSource) {
+                audio.removeAttribute('src');
+                audio.load();
+                URL.revokeObjectURL(this.url);
+            }
+            this.finish();
+        }
+    }
+
     function wavBlob(buffers) {
         const length = buffers.reduce((total, buffer) => total + buffer.byteLength, 0);
         const header = new ArrayBuffer(44);
@@ -355,5 +439,5 @@
         return new Blob([header, ...buffers], {type: 'audio/wav'});
     }
 
-    window.RealtimeSpeech = {Connection, PCMPlayer, splitText, wavBlob};
+    window.RealtimeSpeech = {Connection, PCMPlayer, MediaElementPlayer, splitText, wavBlob};
 })();
