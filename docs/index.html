@@ -19,7 +19,7 @@
 
     <!-- Bootstrap CSS from CDN -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="./style.css">
+    <link rel="stylesheet" href="./style.css?v=playback-nav-1">
     <link rel="icon" href="./favicon.ico" type="image/x-icon">
     <link rel="shortcut icon" href="./favicon.ico" type="image/x-icon">
 </head>
@@ -124,10 +124,12 @@
                         </div>
                         <div class="mb-3">
                             <div class="section-actions">
-                                <button id="play-btn" class="btn btn-success" title="Play the story">Play</button>
-                                <button id="continue-btn" class="btn btn-info" title="Continue playing with the next chapter">Continue</button>
+                                <button id="play-btn" class="btn btn-success" title="Play from the beginning of the selected chapter (or start the story)">Play</button>
+                                <button id="continue-btn" class="btn btn-info" title="Continue from the last saved paragraph">Continue</button>
                                 <button id="pause-btn" class="btn btn-secondary" title="Pause playback">Pause</button>
-                                <button id="stop-btn" class="btn btn-danger" title="Stop playback">Stop</button>
+                                <button id="stop-btn" class="btn btn-danger" title="Stop playback and save the reading position">Stop</button>
+                                <button id="previous-paragraph-btn" class="btn btn-outline-secondary" type="button" title="Jump to the previous paragraph" disabled>‹ Previous paragraph</button>
+                                <button id="next-paragraph-btn" class="btn btn-outline-secondary" type="button" title="Jump to the next paragraph" disabled>Next paragraph ›</button>
                             </div>
                             <div class="playback-file-actions">
                                 <button id="copy-story-btn" class="btn btn-outline-secondary" title="Copy the whole story to the clipboard">Copy Whole Story</button>
@@ -322,7 +324,7 @@
 <script src="./chapter-body.js"></script>
 <script src="./createstory.js?v=request-log-1"></script>
 <script src="./realtime-speech.js?v=request-log-1"></script>
-<script src="./app.js?v=request-log-1"></script>
+<script src="./app.js?v=playback-nav-1"></script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

@@ -28,8 +28,14 @@ background.
   net.stoerr.aiexperiments.DreamweaverTalespin.storyprompt'. Similarily, store the last voice selection.
 - Setting the focus in a text area should enlarge that area to 10 lines, and reduce it again on blur.
 - During reading aloud, the position is often stored in local storage, so that reloading the page continues reading at
-  the same chapter and the same position within the chapter. There is a continue button for that. Also if an error
-  during reading occurs, the position is stored, so that one can retry from there.
+  the same chapter and the saved paragraph. Continue starts that paragraph again after stopping, reloading or a playback
+  error. While paused, Continue restarts the currently highlighted paragraph; Resume continues the existing audio at
+  the paused position. Play starts the selected chapter from its beginning.
+- During playback (including pause), Previous/Next paragraph jump between the highlighted paragraphs and preserve
+  the pause state. Next also goes to the first paragraph of the next chapter; Previous can go to the last paragraph
+  of the preceding generated chapter.
+- A vertical two-finger swipe snaps the page to the closest title bar or visible current yellow paragraph in that
+  direction, aligning its top with the viewport. One-finger scrolling stays native.
 
 ## Some technical details
 
