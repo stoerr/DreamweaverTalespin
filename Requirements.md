@@ -32,8 +32,10 @@ background.
   the same chapter and the saved paragraph. Continue starts that paragraph again after stopping, reloading or a playback
   error. While paused, Continue restarts the currently highlighted paragraph; Resume continues the existing audio at
   the paused position. Play starts the selected chapter from its beginning.
+- Platform media controls (headsets, lock screen and keyboard) should pause/resume narration with the same state as the
+  on-screen controls. Play Realtime narration through a reusable HTML audio element for browser media-session integration.
 - In the single-column mobile layout, remove decorative side gutters and use nearly the full viewport width for content.
-- During playback (including pause), Previous/Next paragraph (arrow-only colored buttons) jump between the highlighted paragraphs and preserve
+- During playback (including pause), Previous/Next paragraph (equal-size, mirrored arrow-only colored buttons) jump between the highlighted paragraphs and preserve
   the pause state. Next also goes to the first paragraph of the next chapter; Previous can go to the last paragraph
   of the preceding generated chapter.
 - A vertical two-finger swipe snaps the page to the closest title bar or visible current yellow paragraph in that

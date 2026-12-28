@@ -163,10 +163,11 @@ class PlaybackSession {
         this.signal = this.controller.signal;
         this.paused = false;
         this.phase = 'buffering';
-        this.realtimeContext = null;
+        this.realtimeAudio = null;
+        this.audioUnlockURL = null;
+        this.lastAudioURL = null;
         this.realtimePlayer = null;
         this.realtimeChunk = null;
-        this.realtimeAudioError = null;
         this.utterance = null;
         this.speechPosition = null;
         this.positionChar = 0; // Last displayed/selected playback position, including buffering.
@@ -2162,19 +2163,39 @@ stopBtn.addEventListener('click', () => {
 });
 
 function setupMediaSession() {
-    if (!('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-    // Register separately: an unsupported action must not prevent Stop registration.
-    for (const [action, handler] of Object.entries({
-        play: () => setPlaybackPaused(false),
-        pause: () => setPlaybackPaused(true),
-        playpause: togglePlaybackPause,
-        stop: () => stopPlayback()
-    })) {
-        try {
-            ms.setActionHandler(action, handler);
-        } catch (e) { /* unsupported media action */ }
+    if ('mediaSession' in navigator) {
+        const ms = navigator.mediaSession;
+        // The standard actions are separate play and pause (not playpause).
+        // Each is idempotent and uses the same state as the on-screen buttons.
+        for (const [action, handler] of Object.entries({
+            play: () => setPlaybackPaused(false),
+            pause: () => setPlaybackPaused(true),
+            stop: () => stopPlayback()
+        })) {
+            try {
+                ms.setActionHandler(action, () => {
+                    if (!activePlayback) return;
+                    logActivity('🎧 Media control: ' + action);
+                    handler();
+                });
+            } catch (e) { /* unsupported media action */ }
+        }
     }
+
+    // Some browsers deliver keyboard/headset controls as key events instead.
+    document.addEventListener('keydown', event => {
+        if (!activePlayback || event.defaultPrevented || event.repeat) return;
+        const handlers = {
+            MediaPlayPause: togglePlaybackPause,
+            MediaPlay: () => setPlaybackPaused(false),
+            MediaPause: () => setPlaybackPaused(true),
+            MediaStop: () => stopPlayback()
+        };
+        if (!Object.hasOwn(handlers, event.key)) return;
+        event.preventDefault();
+        logActivity('🎧 Media key: ' + event.key);
+        handlers[event.key]();
+    });
 }
 
 function updateMediaSessionState() {
@@ -2183,11 +2204,14 @@ function updateMediaSessionState() {
     const session = activePlayback;
     if (!session) {
         ms.playbackState = 'none';
+        ms.metadata = null;
         return;
     }
-    if (!ms.metadata && typeof MediaMetadata !== 'undefined') {
+    const title = outline[session.chapterIdx]?.title || storyTitle || 'Dreamweaver Talespin';
+    const album = storyTitle || 'Dreamweaver Talespin';
+    if (typeof MediaMetadata !== 'undefined' && (!ms.metadata || ms.metadata.title !== title || ms.metadata.album !== album)) {
         try {
-            ms.metadata = new MediaMetadata({title: 'Dreamweaver Talespin', artist: 'Dreamweaver Talespin'});
+            ms.metadata = new MediaMetadata({title, artist: 'Dreamweaver Talespin', album});
         } catch (e) { /* optional metadata */ }
     }
     ms.playbackState = session.paused ? 'paused' : 'playing';
@@ -2903,14 +2927,32 @@ function startPlayback(chapterIdx = null, startChar = 0, {paused = false} = {}) 
     }
     activePlayback = session;
     if (!session.browserVoiceMode) {
-        // Create/unlock Web Audio inside the user gesture, before network waits.
+        // Unlock the same HTML audio element in the initiating user gesture.
+        // The tiny silent sample ends on its own; actual speech replaces it
+        // after synthesis. No silent loop or separate background audio.
+        const audio = document.createElement('audio');
+        audio.hidden = true;
+        audio.preload = 'auto';
+        document.body.appendChild(audio);
+        session.realtimeAudio = audio;
+        session.audioUnlockURL = URL.createObjectURL(window.RealtimeSpeech.wavBlob([new Uint8Array(2400)]));
+        audio.src = session.audioUnlockURL;
+        // A platform without custom Media Session handlers may try to replay
+        // the ended source during a synthesis gap. Resume the session instead.
+        audio.addEventListener('play', () => {
+            if (session.isCurrent() && !session.audioUnlockURL && !session.realtimePlayer) {
+                audio.pause();
+                if (session.paused) setPlaybackPaused(false);
+            }
+        });
         try {
-            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            if (!AudioContextClass) throw new Error('Web Audio is not available on this device');
-            session.realtimeContext = new AudioContextClass();
-            setRealtimeAudioPaused(session, paused);
+            Promise.resolve(audio.play()).catch(error => {
+                if (session.isCurrent() && session.audioUnlockURL && error.name !== 'AbortError') {
+                    logActivity('⚠️ Audio initialization: ' + error.message);
+                }
+            });
         } catch (error) {
-            session.realtimeAudioError = error;
+            logActivity('⚠️ Audio initialization: ' + error.message);
         }
     }
     if (chapterIdx !== null && outline[chapterIdx]) {
@@ -2930,7 +2972,14 @@ function stopPlayback(keepWakeLock = false) {
         // Abort the socket and stop only this session's scheduled audio.
         session.controller.abort();
         session.realtimePlayer?.close();
-        session.realtimeContext?.close().catch(() => {});
+        if (session.realtimeAudio) {
+            session.realtimeAudio.pause();
+            session.realtimeAudio.removeAttribute('src');
+            session.realtimeAudio.load();
+            session.realtimeAudio.remove();
+        }
+        if (session.audioUnlockURL) URL.revokeObjectURL(session.audioUnlockURL);
+        if (session.lastAudioURL) URL.revokeObjectURL(session.lastAudioURL);
         session.resume?.();
         clearTTSHighlights();
     }
@@ -2989,17 +3038,7 @@ function setPlaybackPaused(paused) {
 }
 
 function setRealtimeAudioPaused(session, paused) {
-    const context = session.realtimeContext;
-    if (!context || context.state === 'closed') return;
-    const report = error => {
-        if (session.isCurrent() && session.paused === paused) session.realtimeAudioError = error;
-    };
-    try {
-        const operation = paused ? context.suspend() : context.resume();
-        operation.then(() => report(null), report);
-    } catch (error) {
-        report(error);
-    }
+    session.realtimePlayer?.setPaused(paused);
 }
 
 function currentPlaybackChar(session) {
@@ -3369,8 +3408,7 @@ async function speakBrowserChunk(session, synth, voice, chunk) {
 async function speakChapterWithOpenAI(session, idx, startChar = 0) {
     session.check();
     if (navigator.onLine === false) throw new PlaybackUnavailableError('OpenAI Realtime needs internet. Select Browser Voice to read offline.');
-    if (session.realtimeAudioError) throw session.realtimeAudioError;
-    if (!session.realtimeContext) throw new Error('Web Audio is unavailable');
+    if (!session.realtimeAudio) throw new Error('HTML audio is unavailable');
     const text = outline[idx].chapterText;
     const normalizedStart = normalizeStartCharToParagraph(splitTextIntoParagraphs(text),
         startChar > 0 && startChar < text.length ? startChar : 0);
@@ -3460,75 +3498,86 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
                 updatePlayButtonState();
                 saveReadingPosition(chapterIdx, chunk.start);
                 const part = pending || (pending = startPart(chunk));
-                const player = new window.RealtimeSpeech.PCMPlayer(session.realtimeContext);
-                session.realtimePlayer = player;
-                session.realtimeChunk = chunk;
+                let player = null;
                 let started = false;
-                let lastSave = Date.now();
-                const append = bytes => {
-                    session.check();
-                    player.append(bytes);
-                    if (!started && player.samples) {
-                        started = true;
-                        session.phase = 'playing';
-                        updatePlayButtonState();
-                        highlightPlaybackPosition(session, chunk.start);
-                    }
-                };
-                const timer = setInterval(() => {
-                    if (!session.isCurrent() || session.paused) return;
-                    const char = currentPlaybackChar(session);
-                    if (char === null) return;
-                    highlightPlaybackPosition(session, char);
-                    if (Date.now() - lastSave > 10000) {
-                        saveReadingPosition(chapterIdx, char);
-                        lastSave = Date.now();
-                    }
-                }, 250);
+                let timer;
                 try {
-                    // Validate the entire response before any of its audio reaches the
-                    // speaker. A bad response can be retried without replaying audible text.
+                    // Validate the synthesized audio before attaching it to the
+                    // same media element. Prefetch the next speech while it plays.
                     const result = await session.wait(part.outcome);
                     session.check();
                     if (result.error) throw result.error;
-                    if (session.realtimeAudioError) throw session.realtimeAudioError;
                     await session.waitUntilResumed();
                     if (i + 1 < chunks.length) nextPending = startPart(chunks[i + 1]);
-                    result.buffers.forEach(append);
-                    const drained = player.drain();
-                    // A suspended/interrupted browser audio clock must not hang
-                    // playback forever. Paused time is explicitly excluded.
-                    let lastClock = session.realtimeContext.currentTime;
+                    player = new window.RealtimeSpeech.MediaElementPlayer(
+                        session.realtimeAudio, result.buffers,
+                        () => {
+                            if (session.isCurrent() && session.realtimePlayer === player && !session.paused) {
+                                setPlaybackPaused(true);
+                            }
+                        },
+                        () => {
+                            if (session.isCurrent() && session.realtimePlayer === player && session.paused) {
+                                setPlaybackPaused(false);
+                            }
+                        });
+                    if (session.lastAudioURL) URL.revokeObjectURL(session.lastAudioURL);
+                    session.lastAudioURL = player.url;
+                    session.realtimePlayer = player;
+                    session.realtimeChunk = chunk;
+                    if (session.audioUnlockURL) {
+                        URL.revokeObjectURL(session.audioUnlockURL);
+                        session.audioUnlockURL = null;
+                    }
+                    session.phase = 'playing';
+                    updatePlayButtonState();
+                    highlightPlaybackPosition(session, chunk.start);
+                    player.setPaused(session.paused);
+                    started = true;
+                    let lastSave = Date.now();
+                    timer = setInterval(() => {
+                        if (!session.isCurrent() || session.paused) return;
+                        const char = currentPlaybackChar(session);
+                        if (char === null) return;
+                        highlightPlaybackPosition(session, char);
+                        if (Date.now() - lastSave > 10000) {
+                            saveReadingPosition(chapterIdx, char);
+                            lastSave = Date.now();
+                        }
+                    }, 250);
+
+                    let lastClock = player.audio.currentTime;
                     let lastProgress = Date.now();
-                    while (player.nodes.size) {
+                    while (!player.finished) {
                         if (session.paused) {
                             await session.waitUntilResumed();
-                            lastClock = session.realtimeContext.currentTime;
+                            lastClock = player.audio.currentTime;
                             lastProgress = Date.now();
                         }
-                        await session.wait(Promise.race([drained, session.delay(250)]));
+                        await session.wait(Promise.race([player.done, session.delay(250)]));
                         session.check();
-                        if (session.realtimeAudioError) throw session.realtimeAudioError;
-                        const clock = session.realtimeContext.currentTime;
+                        const clock = player.audio.currentTime;
                         if (session.paused || clock > lastClock) lastProgress = Date.now();
                         else if (Date.now() - lastProgress > 120000) throw new Error('Realtime audio playback stalled');
                         lastClock = clock;
                     }
+                    await session.wait(player.done);
                     await session.waitUntilResumed();
                     if (collected) collected.push(...result.buffers);
                 } catch (error) {
-                    // Stop any synthesis/lookahead immediately on local audio failure.
                     closeTransport();
-                    // Once sound has started, don't automatically read the same text
-                    // again on a local audio failure. Continue can restart explicitly.
+                    // Do not automatically replay audio already heard after a
+                    // local media failure. Continue can restart explicitly.
                     if (started && session.isCurrent()) {
                         throw new PlaybackUnavailableError('Audio playback interrupted: ' + (error?.message || String(error)));
                     }
                     throw error;
                 } finally {
                     clearInterval(timer);
-                    if (player.nodes.size) saveCurrentPlaybackPosition(session);
-                    player.close();
+                    if (player && !player.audio.ended) saveCurrentPlaybackPosition(session);
+                    // Keep the ended source attached between paragraphs so the
+                    // platform has a media element even during a synthesis gap.
+                    player?.close({keepSource: session.isCurrent()});
                     if (session.realtimePlayer === player) {
                         session.realtimePlayer = null;
                         session.realtimeChunk = null;
