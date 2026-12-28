@@ -121,6 +121,7 @@ let generatingChapterIndex = null; // Track which chapter is being generated
 let chapterGenerationPromise = null; // Promise for the current chapter generation
 let outlineGenerationPromise = null;
 let generationRevision = null;
+let generationController = null;
 let storyRevision = 0;
 let activePlayback = null;
 let queuedPrefetch = null;
@@ -463,6 +464,7 @@ function resetStory() {
         console.warn('Could not clear story state from storage:', e);
     }
     resetChapterAudioDownload();
+    updatePlayButtonState();
 }
 
 // A session is busy even while buffering, paused or waiting for chapter text.
@@ -1018,6 +1020,20 @@ function setChatBusy(busy) {
     document.querySelectorAll('#chat-log textarea').forEach(area => { area.disabled = busy; });
 }
 
+// A story change must also discard chat messages and invalidate outstanding tool calls.
+function resetStoryChat() {
+    const controller = chatController;
+    chatController = null;
+    controller?.abort();
+    document.getElementById('chat-log')?.replaceChildren();
+    const input = document.getElementById('chat-input');
+    if (input) {
+        input.value = '';
+        input.rows = 1;
+    }
+    setChatBusy(false);
+}
+
 // Replaces the pending assistant message's spinner with the final text
 function finishChatMessage(entry, text) {
     if (!entry) return;
@@ -1185,7 +1201,8 @@ async function sendChat(message, existingEntry) {
     const pendingReply = appendChatMessage('assistant', '', {pending: true});
 
     const includeChapterTexts = !!includeTextsBox?.checked;
-    chatController = new AbortController();
+    const controller = new AbortController();
+    chatController = controller;
     setChatBusy(true);
     logActivity('💬 Sending chat message');
 
@@ -1198,14 +1215,22 @@ async function sendChat(message, existingEntry) {
             // Chapter model when chapter texts are included, outline model otherwise
             (includeChapterTexts ? chapterModelSelect?.value : outlineModelSelect?.value) || null,
             {
-                signal: chatController.signal,
+                signal: controller.signal,
                 includeChapterTexts,
-                onToolCall: (name, argsJson) => handleChatToolCall(name, argsJson, includeChapterTexts),
+                onToolCall: (name, argsJson) => {
+                    // Aborting fetch alone cannot prevent an already received tool call.
+                    if (chatController !== controller || controller.signal.aborted) {
+                        throw new DOMException('Chat cancelled', 'AbortError');
+                    }
+                    return handleChatToolCall(name, argsJson, includeChapterTexts);
+                },
             }
         );
+        if (chatController !== controller) return;
         finishChatMessage(pendingReply, reply);
         logActivity('💬 Chat reply received');
     } catch (e) {
+        if (chatController !== controller) return;
         if (e?.name === 'AbortError') {
             finishChatMessage(pendingReply, 'Aborted');
             logActivity('💬 Chat request aborted');
@@ -1214,8 +1239,10 @@ async function sendChat(message, existingEntry) {
             logError('Chat request failed', e);
         }
     } finally {
-        chatController = null;
-        setChatBusy(false);
+        if (chatController === controller) {
+            chatController = null;
+            setChatBusy(false);
+        }
     }
 }
 
@@ -1408,8 +1435,12 @@ function generateOutline(foreground = true, forPlayback = false) {
     if (!forPlayback) invalidateStoryPlayback();
     const revision = storyRevision;
     generationRevision = revision;
-    const promise = performGenerateOutline(foreground, revision, forPlayback);
+    const controller = new AbortController();
+    generationController = controller;
+    const promise = performGenerateOutline(foreground, revision, forPlayback, controller.signal);
     outlineGenerationPromise = promise.finally(() => {
+        if (generationController !== controller) return;
+        generationController = null;
         outlineGenerationPromise = null;
         generationRevision = null;
         isGenerating = false;
@@ -1420,7 +1451,7 @@ function generateOutline(foreground = true, forPlayback = false) {
     return outlineGenerationPromise;
 }
 
-async function performGenerateOutline(foreground, revision, forPlayback) {
+async function performGenerateOutline(foreground, revision, forPlayback, signal) {
     isGenerating = true;
     updatePlayButtonState();
 
@@ -1454,12 +1485,13 @@ async function performGenerateOutline(foreground, revision, forPlayback) {
 
     try {
         const languageCode = getLanguageCode();
-        const result = await window.StoryGenerator.generateOutline(apiKey, storyPrompt, systemPrompt, languageCode, selectedModel);
+        const result = await window.StoryGenerator.generateOutline(apiKey, storyPrompt, systemPrompt, languageCode, selectedModel, {signal});
         if (revision !== storyRevision) return;
         // A user could have started reading the old outline while a replacement
         // was in flight. Never let that session continue into the replacement.
         const linkedIndex = outline.length ? null : chapterIndexFromAnchor();
         if (outline.length && activePlayback) stopPlayback();
+        resetStoryChat();
         storyTitle = result.title;
         storySubtitle = result.subtitle;
         storyDescription = result.description;
@@ -1762,13 +1794,16 @@ if (generateWholeStoryBtn) {
             }
             logActivity('🎉 Whole story generation completed');
         } catch (err) {
+            if (revision !== storyRevision) return;
             console.error('Whole story generation failed', err);
             logError('Whole story generation failed', err);
             if (revision === storyRevision && !activePlayback) showError('Whole story generation failed: ' + err.message);
         } finally {
-            setWholeStoryGenerationState(false);
-            if (revision === storyRevision && !activePlayback && selectedIndex !== null && outline[selectedIndex] && outline[selectedIndex].chapterText) {
-                selectOutlineIndex(selectedIndex);
+            if (revision === storyRevision) {
+                setWholeStoryGenerationState(false);
+                if (!activePlayback && selectedIndex !== null && outline[selectedIndex]?.chapterText) {
+                    selectOutlineIndex(selectedIndex);
+                }
             }
         }
     });
@@ -1792,6 +1827,8 @@ function generateChapter(idx, foreground = true, options = {}) {
     isGenerating = true;
     generatingChapterIndex = idx;
     generationRevision = revision;
+    const controller = new AbortController();
+    generationController = controller;
     updatePlayButtonState();
 
     // Create the generation promise
@@ -1842,7 +1879,8 @@ function generateChapter(idx, foreground = true, options = {}) {
                 storyPrompt,
                 languageCode,
                 bookMetadata,
-                selectedModel
+                selectedModel,
+                {signal: controller.signal}
             );
 
             if (revision !== storyRevision || outline[idx] !== item) return;
@@ -1864,6 +1902,8 @@ function generateChapter(idx, foreground = true, options = {}) {
             throw err;
         }
     }).finally(() => {
+        if (generationController !== controller) return;
+        generationController = null;
         isGenerating = false;
         generatingChapterIndex = null;
         chapterGenerationPromise = null;
@@ -2662,6 +2702,24 @@ function invalidateStoryPlayback() {
     stopPlayback();
     storyRevision++;
     queuedPrefetch = null;
+    currentParagraphs = [];
+    currentParagraphChapterIdx = null;
+    currentHighlightedParagraphIndex = null;
+    resetStoryChat();
+
+    // Release the generation slot immediately. Old requests may still settle,
+    // but their revision/identity checks prevent writes to the next story.
+    const controller = generationController;
+    generationController = null;
+    controller?.abort();
+    generationRevision = null;
+    outlineGenerationPromise = null;
+    chapterGenerationPromise = null;
+    generatingChapterIndex = null;
+    isGenerating = false;
+    generateOutlineBtn.disabled = false;
+    setWholeStoryGenerationState(false);
+    updatePlayButtonState();
 }
 
 function togglePlaybackPause() {
