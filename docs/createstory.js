@@ -22,7 +22,7 @@ async function loadOutlineSchema() {
  * Call OpenAI Chat Completions API
  * @param {string} apiKey - OpenAI API key
  * @param {Array<{role: string, content: string}>} messages - Chat messages
- * @param {Object} opts - Optional parameters (model, temperature, max_tokens, response_format)
+ * @param {Object} opts - Optional parameters (model, temperature, max_tokens, response_format, signal)
  * @returns {Promise<string>} - Response text from OpenAI
  */
 async function callOpenAI(apiKey, messages, opts = {}) {
@@ -45,6 +45,7 @@ async function callOpenAI(apiKey, messages, opts = {}) {
             'Authorization': `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
+        signal: opts.signal,
     };
     const resp = await fetch('https://api.openai.com/v1/chat/completions', request);
 
@@ -144,13 +145,35 @@ function getLanguageInstruction(languageCode) {
  * @param {string} systemPrompt - System prompt for outline generation
  * @param {string|null} languageCode - Optional language code
  * @param {string|null} model - Optional model name (defaults to defaultmodel)
+ * @param {Object} options - Optional {signal: AbortSignal}
  * @returns {Promise<{title: string|null, subtitle: string|null, description: string|null, characters: Array<{name: string, description: string}>|null, chapters: Array<{title: string, description: string, details: string, chapterText: null}>}>} - Generated outline with title
  */
-async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode = null, model = null) {
+async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode = null, model = null, {signal} = {}) {
     const messages = [];
     const langInstr = getLanguageInstruction(languageCode);
 
-    messages.push({role: 'system', content: systemPrompt + '\n\n' + langInstr});
+    // Identical requests can converge on the same obvious plot even with sampling.
+    // Vary the brainstorming angle, without carrying forward any previous story
+    // or imposing a specific motif on the user's idea.
+    const angles = [
+        'an unexpected cause behind the central conflict',
+        'a surprising relationship between the characters',
+        'a distinctive location or social environment',
+        'a difficult choice with conflicting goals',
+        'an unusual chain of cause and effect',
+        'a reversal of an initial assumption',
+        'a hidden constraint on the main characters',
+        'a striking contrast between appearance and reality',
+        'an unexpected consequence of an ordinary decision',
+        'a fresh perspective on the central events'
+    ];
+    const angle = angles[Math.floor(Math.random() * angles.length)];
+    const variation = 'Develop a fresh, original plot rather than the most obvious premise. '
+        + 'Consider several different possible plots before choosing one. '
+        + 'For this generation, use the following as a loose brainstorming angle, only if compatible '
+        + 'with the user’s story idea and all explicit requirements: ' + angle
+        + '. Do not mention this brainstorming instruction in the output.';
+    messages.push({role: 'system', content: systemPrompt + '\n\n' + variation + '\n\n' + langInstr});
     messages.push({role: 'user', content: storyPrompt});
 
     const outlineSchema = await loadOutlineSchema();
@@ -166,7 +189,8 @@ async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode =
 
     const text = await callOpenAI(apiKey, messages, {
         response_format: responseFormat,
-        model: model || defaultmodel
+        model: model || defaultmodel,
+        signal
     });
 
     return parseOutline(text);
@@ -182,9 +206,10 @@ async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode =
  * @param {string|null} languageCode - Optional language code
  * @param {Object|null} bookMetadata - Book metadata {title: string, subtitle: string, description: string, characters: Array}
  * @param {string|null} model - Optional model name (defaults to defaultmodel)
+ * @param {Object} options - Optional {signal: AbortSignal}
  * @returns {Promise<string>} - Generated chapter text
  */
-async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters = [], storyPrompt, languageCode = null, bookMetadata = null, model = null) {
+async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters = [], storyPrompt, languageCode = null, bookMetadata = null, model = null, {signal} = {}) {
     const messages = [];
     const langInstr = getLanguageInstruction(languageCode);
 
@@ -226,7 +251,8 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
     messages.push({role: 'user', content: userContent});
 
     const response = await callOpenAI(apiKey, messages, {
-        model: model || defaultmodel
+        model: model || defaultmodel,
+        signal
     });
     return normalizeChapterBody(response || '', chapterInfo.title, chapterInfo.description);
 }
