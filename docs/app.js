@@ -855,6 +855,7 @@ function setupSectionNavigation() {
         }
     }
 
+    setupSectionSwipeNavigation(sections);
     updateTargets();
     window.addEventListener('resize', updateTargets);
     // Story generation, chapter switching and textarea resizing can all move
@@ -863,6 +864,129 @@ function setupSectionNavigation() {
         const observer = new ResizeObserver(updateTargets);
         for (const {bar} of sections) observer.observe(bar.closest('.card'));
     }
+}
+
+// A short, deliberate vertical touch flick navigates one heading. Slow/long
+// drags continue to scroll the page; editable and independently scrollable
+// controls keep their native gestures. Mouse and keyboard behavior is unchanged.
+function setupSectionSwipeNavigation(sections) {
+    const minDistance = 48; // CSS pixels
+    const maxDuration = 300; // ms
+    const minSpeed = 0.35; // CSS pixels per ms
+    const alignmentTolerance = 3;
+    let gesture = null;
+
+    function isExcluded(target) {
+        if (!(target instanceof Element)) return true;
+        if (target.closest('input, textarea, select, button, a, [contenteditable], dialog')) return true;
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed) return true;
+        // Don't commandeer scrolling inside chat, logs or other nested scrollers.
+        for (let element = target; element && element !== document.body; element = element.parentElement) {
+            const overflow = getComputedStyle(element).overflowY;
+            if (/^(auto|scroll|overlay)$/.test(overflow) && element.scrollHeight > element.clientHeight + 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Resolve against the viewport at gesture START, even while the finger
+    // moves the page. A quick flick must not skip intervening title bars.
+    function getSwipeTarget(start, direction) {
+        const scrollDelta = window.scrollY - start.startScrollY;
+        const candidates = sections.map(({bar}) => {
+            const rect = bar.getBoundingClientRect();
+            return {
+                bar,
+                top: rect.top + scrollDelta,
+                horizontalDistance: Math.abs(rect.left + rect.width / 2 - start.x)
+            };
+        }).filter(candidate => direction * candidate.top > alignmentTolerance);
+        candidates.sort((a, b) => Math.abs(a.top) - Math.abs(b.top) ||
+            a.horizontalDistance - b.horizontalDistance);
+        return candidates[0] || null;
+    }
+
+    document.addEventListener('touchstart', event => {
+        gesture = null;
+        if (event.touches.length !== 1 || isExcluded(event.target)) return;
+        const touch = event.touches[0];
+        gesture = {
+            id: touch.identifier,
+            x: touch.clientX,
+            y: touch.clientY,
+            startScrollY: window.scrollY,
+            startTime: performance.now(),
+            dragging: false
+        };
+    }, {passive: true});
+
+    document.addEventListener('touchmove', event => {
+        if (!gesture || event.touches.length !== 1 || event.touches[0].identifier !== gesture.id) {
+            gesture = null;
+            return;
+        }
+        const touch = event.touches[0];
+        const dx = touch.clientX - gesture.x;
+        const dy = touch.clientY - gesture.y;
+        const elapsed = Math.max(1, performance.now() - gesture.startTime);
+
+        if (!gesture.dragging) {
+            // Distinguish an intentional vertical gesture from a tap or
+            // horizontal gesture. A clearly slow start can scroll natively.
+            if (dx === 0 && dy === 0) return;
+            if (Math.abs(dx) >= Math.abs(dy) || (elapsed > 100 && Math.abs(dy) / elapsed < minSpeed)) {
+                gesture = null;
+                return;
+            }
+        }
+
+        // Claim a possible flick before native scrolling/inertia starts.
+        // If it turns into a slow or long drag, still follow the finger.
+        if (!event.cancelable) {
+            gesture = null;
+            return;
+        }
+        event.preventDefault();
+        gesture.dragging = true;
+        let scroll = gesture.startScrollY - dy;
+        // A possible quick flick must not scroll past the adjacent title bar,
+        // even if several collapsed cards fit within the finger's travel.
+        if (elapsed <= maxDuration && Math.abs(dy) / elapsed >= minSpeed) {
+            const direction = dy < 0 ? 1 : -1;
+            const target = getSwipeTarget(gesture, direction);
+            const limit = gesture.startScrollY + (target?.top || 0);
+            scroll = direction > 0 ? Math.min(scroll, limit) : Math.max(scroll, limit);
+        }
+        window.scrollTo({top: scroll, behavior: 'instant'});
+    }, {passive: false});
+
+    document.addEventListener('touchend', event => {
+        const finished = gesture;
+        gesture = null;
+        if (!finished?.dragging || event.touches.length !== 0) return;
+        const touch = Array.from(event.changedTouches).find(touch => touch.identifier === finished.id);
+        if (!touch) return;
+        const dx = touch.clientX - finished.x;
+        const dy = touch.clientY - finished.y;
+        const distance = Math.abs(dy);
+        const duration = Math.max(1, performance.now() - finished.startTime);
+        if (event.cancelable) event.preventDefault();
+        // Keep the drag's scroll position unless it qualifies as a short flick.
+        if (distance < minDistance || duration > maxDuration ||
+            distance / duration < minSpeed || distance < Math.abs(dx) * 1.5) {
+            window.scrollTo({top: finished.startScrollY - dy, behavior: 'instant'});
+            return;
+        }
+
+        const direction = dy < 0 ? 1 : -1;
+        const target = getSwipeTarget(finished, direction);
+        if (target) scrollToSection(target.bar);
+        else window.scrollTo({top: finished.startScrollY, behavior: 'instant'});
+    }, {passive: false});
+
+    document.addEventListener('touchcancel', () => { gesture = null; }, {passive: true});
 }
 
 function setSectionCollapsed(bar, collapsed) {
