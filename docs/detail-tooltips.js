@@ -2,7 +2,13 @@ window.detailTooltips = {
     set(element, text) {
         if (element.dataset.bsTitle === text) return;
         element.dataset.bsTitle = text;
-        this.init(element);
+        try {
+            const tooltip = globalThis.bootstrap?.Tooltip?.getInstance(element);
+            if (tooltip) tooltip.setContent({'.tooltip-inner': text});
+            else this.init(element);
+        } catch (error) {
+            console.warn('Could not update a detail tooltip:', error);
+        }
     },
 
     init(root) {

@@ -1241,6 +1241,10 @@ function appendChatMessage(role, text, {pending = false} = {}) {
         entry.textEl = area;
         msg.appendChild(area);
     } else {
+        entry.toolsEl = document.createElement('span');
+        entry.toolsEl.className = 'chat-tool-calls';
+        entry.toolCalls = new Map();
+        roleEl.appendChild(entry.toolsEl);
         const textEl = document.createElement('div');
         textEl.textContent = text;
         entry.textEl = textEl;
@@ -1262,6 +1266,39 @@ function appendChatMessage(role, text, {pending = false} = {}) {
     }
     log.scrollTop = log.scrollHeight;
     return entry;
+}
+
+function formatChatToolPayload(text) {
+    try {
+        return JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+        return text;
+    }
+}
+
+function setChatToolResponse(trace, output) {
+    trace.pending = output === undefined;
+    trace.button.toggleAttribute('data-pending', trace.pending);
+    const text = trace.requestText + (trace.pending ? 'Pending…' : formatChatToolPayload(output));
+    window.detailTooltips?.set?.(trace.button, text);
+}
+
+function showChatToolTrace(entry, call) {
+    if (!entry?.msg.isConnected) return;
+    let trace = entry.toolCalls.get(call.call_id);
+    if (!trace) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'chat-tool-call';
+        button.textContent = '🔨';
+        button.setAttribute('aria-label', 'Tool call ' + (entry.toolCalls.size + 1) + ' – ' + call.name);
+        button.dataset.bsCustomClass = 'story-details-tooltip chat-tool-tooltip';
+        button.addEventListener('click', () => button.focus());
+        entry.toolsEl.appendChild(button);
+        trace = {button, requestText: call.name + '\n\nRequest\n' + formatChatToolPayload(call.arguments) + '\n\nResponse\n'};
+        entry.toolCalls.set(call.call_id, trace);
+    }
+    setChatToolResponse(trace, call.output);
 }
 
 // Enables or disables the chat controls while a request is pending
@@ -1293,7 +1330,7 @@ function cancelChatRequest() {
 function abortChatRequest() {
     const request = cancelChatRequest();
     if (!request) return;
-    finishChatMessage(request.pendingReply, 'Aborted');
+    finishChatMessage(request.pendingReply, 'Aborted', 'Cancelled.');
     logActivity('💬 Chat request aborted');
     document.getElementById('chat-input')?.focus();
 }
@@ -1313,8 +1350,11 @@ function resetStoryChat() {
 }
 
 // Replaces the pending assistant message's spinner with the final text
-function finishChatMessage(entry, text) {
+function finishChatMessage(entry, text, incompleteToolResponse = 'No tool response received.') {
     if (!entry) return;
+    for (const trace of entry.toolCalls.values()) {
+        if (trace.pending) setChatToolResponse(trace, incompleteToolResponse);
+    }
     entry.textEl.textContent = text;
     entry.msg.querySelector('.spinner-border')?.remove();
     delete entry.msg.dataset.pending;
@@ -1525,6 +1565,14 @@ async function sendChat(message, existingEntry) {
             {
                 signal: controller.signal,
                 includeChapterTexts,
+                onToolTrace: call => {
+                    if (activeChatRequest !== request || controller.signal.aborted) return;
+                    try {
+                        showChatToolTrace(pendingReply, call);
+                    } catch (error) {
+                        console.warn('Could not display a chat tool call:', error);
+                    }
+                },
                 onToolCall: (name, argsJson) => {
                     // Aborting fetch alone cannot prevent an already received tool call.
                     if (activeChatRequest !== request || controller.signal.aborted) {
@@ -1540,7 +1588,7 @@ async function sendChat(message, existingEntry) {
     } catch (e) {
         if (activeChatRequest !== request) return;
         if (e?.name === 'AbortError') {
-            finishChatMessage(pendingReply, 'Aborted');
+            finishChatMessage(pendingReply, 'Aborted', 'Cancelled.');
             logActivity('💬 Chat request aborted');
         } else {
             finishChatMessage(pendingReply, `Error: ${e.message || String(e)}`);

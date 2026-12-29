@@ -311,8 +311,7 @@ function extractResponsesText(json) {
  * @param {string} userMessage - The user's message
  * @param {string|null} languageCode - Optional language code
  * @param {string|null} model - Optional model name (defaults to defaultmodel)
- * @param {Object} opts - Optional {signal: AbortSignal, includeChapterTexts: boolean,
- *     onToolCall: (name, argumentsJson) => string|Promise<string>}
+ * @param {Object} opts - Optional signal, chapter text flag, tool handler, and onToolTrace callback
  * @returns {Promise<string>} - Assistant reply text
  */
 async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCode = null, model = null, opts = {}) {
@@ -383,7 +382,9 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
 
         const json = await callOpenAIResponses(apiKey, body, {signal: opts.signal});
         checkRequestSignal(opts.signal);
-        const calls = (json.output || []).filter(item => item.type === 'function_call');
+        const calls = (json.output || []).filter(item => item.type === 'function_call').map(item => ({
+            type: 'function_call', call_id: item.call_id, name: item.name, arguments: item.arguments || '{}'
+        }));
         if (calls.length === 0) {
             const text = extractResponsesText(json);
             if (!text) throw new Error('Invalid response from OpenAI');
@@ -391,23 +392,24 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
         }
 
         // Echo the calls, then answer each one (calls of one response may come in parallel)
-        input.push(...calls.map(c => ({
-            type: 'function_call', call_id: c.call_id, name: c.name, arguments: c.arguments || '{}'
-        })));
+        input.push(...calls);
+        for (const call of calls) opts.onToolTrace?.(call);
         // Execute local mutations in order; the API may still return several calls in one response.
-        for (const c of calls) {
+        for (const call of calls) {
             checkRequestSignal(opts.signal);
             let output;
             try {
                 output = opts.onToolCall
-                    ? await opts.onToolCall(c.name, c.arguments || '{}')
-                    : JSON.stringify({error: `tool ${c.name} is not available here`});
+                    ? await opts.onToolCall(call.name, call.arguments)
+                    : JSON.stringify({error: `tool ${call.name} is not available here`});
             } catch (e) {
                 if (e?.name === 'AbortError') throw e;
                 output = JSON.stringify({error: e?.message || String(e)});
             }
             checkRequestSignal(opts.signal);
-            input.push({type: 'function_call_output', call_id: c.call_id, output: String(output)});
+            const result = String(output);
+            input.push({type: 'function_call_output', call_id: call.call_id, output: result});
+            opts.onToolTrace?.({...call, output: result});
         }
     }
     throw new Error(`The model made more than ${CHAT_MAX_TOOL_ROUNDS} rounds of tool calls`);

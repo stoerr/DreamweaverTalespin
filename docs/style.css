@@ -250,9 +250,38 @@ footer {
 }
 
 .chat-msg-role {
+    display: flex;
+    align-items: flex-start;
+    gap: .5rem;
     font-weight: 600;
     font-size: 0.85em;
     color: #667eea;
+}
+
+.chat-tool-calls {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: .25rem;
+    min-width: 0;
+    margin-inline-start: auto;
+}
+
+.chat-tool-call {
+    border: 0;
+    border-radius: .25rem;
+    padding: .1rem .25rem;
+    background: transparent;
+    line-height: 1;
+}
+
+.chat-tool-call[data-pending] {
+    opacity: .6;
+}
+
+.chat-tool-call:hover,
+.chat-tool-call:focus-visible {
+    background: #e9ecef;
 }
 
 #chat-form #chat-submit {
