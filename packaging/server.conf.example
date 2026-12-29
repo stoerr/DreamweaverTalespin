@@ -20,8 +20,12 @@ imageModel=gpt-image-2.5-flare
 imageQuality=low
 imageSize=1008x672
 
-# Shared secret required by bin/uploadstory.sh (leave empty or remove to disable the check)
-importToken=change-me
+# Required for story uploads, manual image generation and /logs (username: logs).
+# Leave empty to disable admin actions. Use a random token and HTTPS for remote access.
+adminToken=
+
+# Optional read-only key for loading story data into the SPA across origins.
+importToken=
 
 # Optional: favicon.ico served from the directory containing server.conf
 # faviconPath=./favicon.ico
