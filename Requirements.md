@@ -3,11 +3,11 @@
 ## Basic idea
 
 The basic idea of this project is to create stories and read them aloud.
-That will work in two steps.
-First, a general outline of the story is created, with a description for each chapter.
-Second, all the chapters are created in story order. If a later chapter is requested directly, generate any missing
+First, one request establishes the book concept, story details, and main characters from the story prompt.
+A second request uses the story prompt and the completed book concept to plan and describe every chapter.
+Then the chapters are written in story order. If a later chapter is requested directly, generate any missing
 predecessors first, preserving already generated chapters, and stop if a predecessor fails.
-And third, the chapters will be read aloud, one after each other, while the next chapter is being prepared in the
+The chapters can be read aloud one after another while the next chapter is being prepared in the
 background.
 
 ## Some UI Details
@@ -28,6 +28,7 @@ background.
 - The last story prompt should be stored in local storage and restored on reload - key '
   net.stoerr.aiexperiments.DreamweaverTalespin.storyprompt'. Similarily, store the last voice selection.
 - Setting the focus in a text area should enlarge that area to 10 lines. After it loses focus, wait 500 ms before shrinking it, and cancel the shrink if focus returns.
+- Show the seven book concept fields in a collapsed Book concept section. Each field has its own collapsed disclosure inside it.
 - During reading aloud, the position is often stored in local storage, so that reloading the page continues reading at
   the same chapter and the saved paragraph. Continue starts that paragraph again after stopping, reloading or a playback
   error. While paused, Continue restarts the currently highlighted paragraph; Resume continues the existing audio at
@@ -60,6 +61,15 @@ background.
 ```json
 {
   "title": "the book title",
+  "subtitle": "the book subtitle",
+  "desiredLastingImpact": "what stays with the reader after finishing",
+  "uniqueSellingProposition": "what distinguishes this book",
+  "fictionalEnthusiasticReaderReview": "an imagined enthusiastic reader's review",
+  "fictionalLiteraryAwardJuryStatement": "an imagined literary award jury's statement",
+  "emotionalArc": "how the reader's emotions change over the book",
+  "readerExpectations": "where expectations are fulfilled, exceeded, or subverted",
+  "unforgettableKeyScenes": "memorable scenes and their significance",
+  "description": "a short description of the book",
   "storyDetails": "four to six substantial paragraphs on the setting, stakes, turning points, subplots, character arcs, and ending",
   "characters": [
     {

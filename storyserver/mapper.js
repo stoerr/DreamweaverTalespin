@@ -90,6 +90,7 @@ const WEAVER_ROOT = path.join(__dirname, '..', 'docs');
 const WEAVER_FILES = new Map([
     ['index.html', 'text/html; charset=utf-8'],
     ['chapter-body.js', 'application/javascript; charset=utf-8'],
+    ['book-outline.js', 'application/javascript; charset=utf-8'],
     ['admin-token.js', 'application/javascript; charset=utf-8'],
     ['detail-tooltips.js', 'application/javascript; charset=utf-8'],
     ['detail-tooltips.css', 'text/css; charset=utf-8'],

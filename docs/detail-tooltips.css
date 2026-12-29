@@ -15,8 +15,22 @@
     white-space: pre-wrap;
 }
 
+.story-details-tooltip .tooltip-inner {
+    max-height: 85vh;
+    max-height: 85dvh;
+}
+
 .story-details-text {
     margin-top: .5rem;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+}
+
+.book-concept {
+    margin-top: .5rem;
+}
+
+.book-concept > details {
+    margin-inline-start: 1rem;
+    margin-top: .35rem;
 }

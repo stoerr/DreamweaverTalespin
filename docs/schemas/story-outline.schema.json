@@ -11,6 +11,34 @@
       "type": "string",
       "description": "The subtitle of the book."
     },
+    "desiredLastingImpact": {
+      "type": "string",
+      "description": "What should stay with the reader emotionally and intellectually after finishing the book?"
+    },
+    "uniqueSellingProposition": {
+      "type": "string",
+      "description": "Describe what makes this book distinctive among comparable works."
+    },
+    "fictionalEnthusiasticReaderReview": {
+      "type": "string",
+      "description": "Write an imagined review from an enthusiastic reader of the finished book, describing what moved or surprised them."
+    },
+    "fictionalLiteraryAwardJuryStatement": {
+      "type": "string",
+      "description": "Write an imagined literary award jury statement recognizing the book's particular artistic achievements."
+    },
+    "emotionalArc": {
+      "type": "string",
+      "description": "Map the reader's successive emotional phases across the whole book, including the transitions between them."
+    },
+    "readerExpectations": {
+      "type": "string",
+      "description": "Identify what the book leads readers to expect and where it fulfills, exceeds, or deliberately subverts those expectations."
+    },
+    "unforgettableKeyScenes": {
+      "type": "string",
+      "description": "Identify concrete, memorable scenes and explain their dramatic or emotional significance."
+    },
     "description": {
       "type": "string",
       "description": "A short description of the book, in two or three sentences."
@@ -79,6 +107,13 @@
   "required": [
     "title",
     "subtitle",
+    "desiredLastingImpact",
+    "uniqueSellingProposition",
+    "fictionalEnthusiasticReaderReview",
+    "fictionalLiteraryAwardJuryStatement",
+    "emotionalArc",
+    "readerExpectations",
+    "unforgettableKeyScenes",
     "description",
     "storyDetails",
     "characters",

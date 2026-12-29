@@ -14,18 +14,29 @@ digraph StoryGeneration {
     inputs [label="Story-Prompt · Sprache", fillcolor="#f1f5f9"];
     outline_in [label="Outline-Systemprompt + JSON-Schema\nSPA: zusätzlicher Ideenanstoß", fillcolor="#f1f5f9"];
 
-    subgraph cluster_outline {
-        label="1   Gliederung · ein Request";
+    subgraph cluster_book {
+        label="1   Buchkonzept · ein Request";
         labelloc=b;
         color="#93c5fd";
         style=rounded;
 
-        outline_request [label="Gliederung erzeugen", fillcolor="#dbeafe"];
+        book_request [label="Buchkonzept erzeugen", fillcolor="#dbeafe"];
         title [label="title\nBuchtitel"];
         subtitle [label="subtitle\nUntertitel"];
+        impact [label="desiredLastingImpact\nGewünschte Nachwirkung"];
+        usp [label="uniqueSellingProposition\nAlleinstellungsmerkmal"];
+        { rank=same; title; subtitle; impact; usp; }
+
+        review [label="fictionalEnthusiasticReaderReview\nFiktive Leserrezension"];
+        jury [label="fictionalLiteraryAwardJuryStatement\nFiktive Jurywürdigung"];
+        arc [label="emotionalArc\nEmotionaler Verlauf"];
+        expectations [label="readerExpectations\nLesererwartungen"];
+        { rank=same; review; jury; arc; expectations; }
+
+        scenes [label="unforgettableKeyScenes\nSchlüsselszenen"];
         synopsis [label="description\nKurzbeschreibung"];
         plot [label="storyDetails\nAusführliche Handlung"];
-        { rank=same; title; subtitle; synopsis; plot; }
+        { rank=same; scenes; synopsis; plot; }
 
         character_name [label="characters[i].name\nFigurenname", fillcolor="#eff6ff"];
         character_summary [label="characters[i].description\nKurzprofil", fillcolor="#eff6ff"];
@@ -33,30 +44,42 @@ digraph StoryGeneration {
         next_character [label="characters[i+1].name\nName der nächsten Figur", fillcolor="#eff6ff"];
         { rank=same; character_name; character_summary; character_details; next_character; }
 
-        chapter_title [label="chapters[j].chaptertitle\nKapiteltitel", fillcolor="#eff6ff"];
-        chapter_summary [label="chapters[j].chaptershortdescription\nKurzbeschreibung", fillcolor="#eff6ff"];
-        chapter_details [label="chapters[j].chapterdetails\nKapiteldetails", fillcolor="#eff6ff"];
-        next_chapter [label="chapters[j+1].chaptertitle\nTitel des nächsten Kapitels", fillcolor="#eff6ff"];
-        { rank=same; chapter_title; chapter_summary; chapter_details; next_chapter; }
+        book_outline [label="Vollständiges Buchkonzept", fillcolor="#dbeafe"];
 
-        outline [label="Gespeicherte Gliederung", fillcolor="#dbeafe"];
-
-        outline_request -> title;
-        title -> subtitle -> synopsis -> plot [style=dashed, color="#2563eb"];
+        book_request -> title;
+        title -> subtitle -> impact -> usp -> review -> jury -> arc -> expectations -> scenes -> synopsis -> plot
+            [style=dashed, color="#2563eb"];
         plot -> character_name [style=dashed, color="#2563eb", label="erste Figur"];
         character_name -> character_summary -> character_details -> next_character [style=dashed, color="#2563eb"];
-        character_details -> chapter_title [style=dashed, color="#2563eb", label="nach letzter Figur"];
+        character_details -> book_outline [label="nach letzter Figur"];
+    }
+
+    subgraph cluster_plan {
+        label="2   Kapitelplan · ein Request";
+        labelloc=b;
+        color="#a8a4df";
+        style=rounded;
+
+        plan_request [label="Kapitelplan erzeugen\nStory-Prompt, Buchkonzept, Sprache, Outline-Systemprompt", fillcolor="#e9e7fa"];
+        chapter_title [label="chapters[j].chaptertitle\nKapiteltitel", fillcolor="#f5f3ff"];
+        chapter_summary [label="chapters[j].chaptershortdescription\nKurzbeschreibung", fillcolor="#f5f3ff"];
+        chapter_details [label="chapters[j].chapterdetails\nKapiteldetails", fillcolor="#f5f3ff"];
+        next_chapter [label="chapters[j+1].chaptertitle\nTitel des nächsten Kapitels", fillcolor="#f5f3ff"];
+        { rank=same; chapter_title; chapter_summary; chapter_details; next_chapter; }
+        outline [label="Gespeicherte Gliederung\nBuchkonzept und Kapitelplan", fillcolor="#e9e7fa"];
+
+        plan_request -> chapter_title;
         chapter_title -> chapter_summary -> chapter_details -> next_chapter [style=dashed, color="#2563eb"];
         chapter_details -> outline [label="nach letztem Kapitel"];
     }
 
     subgraph cluster_prose {
-        label="2   Kapiteltext · ein Request pro Kapitel n";
+        label="3   Kapiteltext · ein Request pro Kapitel n";
         labelloc=b;
         color="#86bf9b";
         style=rounded;
 
-        context [label="Systemnachricht\nKapitel-Systemprompt, Sprache, Story-Prompt\nBuchmetadaten und Figurenprofile"];
+        context [label="Systemnachricht\nKapitel-Systemprompt, Sprache, Story-Prompt\nBuchkonzept und Figurenprofile"];
         history [label="Frühere Kapitel 1 … n−1\nUser: Titel und Kurzbeschreibung\nAssistant: vorhandener Fließtext"];
         target [label="Letzte User-Nachricht\nTitel, Kurzbeschreibung und Details\ndes Zielkapitels n"];
         { rank=same; context; history; target; }
@@ -73,8 +96,9 @@ digraph StoryGeneration {
     }
 
     { rank=same; inputs; outline_in; }
-    inputs -> outline_request;
-    outline_in -> outline_request;
+    inputs -> book_request;
+    outline_in -> book_request;
+    book_outline -> plan_request;
     outline -> context;
     outline -> history;
     outline -> target;

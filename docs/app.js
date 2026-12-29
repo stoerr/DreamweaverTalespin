@@ -132,6 +132,7 @@ let storyTitle = null; // Book title from outline generation
 let storySubtitle = null; // Book subtitle from outline generation
 let storyDescription = null; // Book description from outline generation
 let storyDetails = null;
+let bookConcept = {};
 let storyCharacters = null; // Main characters with names, descriptions, and optional characterDetails
 let selectedIndex = null;
 let isGenerating = false;
@@ -252,6 +253,7 @@ function saveStoryState() {
             storySubtitle: storySubtitle,
             storyDescription: storyDescription,
             storyDetails: storyDetails,
+            ...bookConcept,
             storyCharacters: storyCharacters,
             selectedIndex: selectedIndex,
             timestamp: Date.now()
@@ -267,6 +269,7 @@ function saveStoryState() {
 function isStoryState(value) {
     return value && typeof value === 'object' && !Array.isArray(value) &&
         (Array.isArray(value.outline) || Array.isArray(value.storyCharacters) ||
+            Object.keys(window.BookOutline?.readConcept(value) || {}).length > 0 ||
             [value.storyTitle, value.storySubtitle, value.storyDescription, value.storyDetails]
                 .some(field => typeof field === 'string'));
 }
@@ -291,6 +294,7 @@ function restoreStoryFields(state, {normalizeText = false} = {}) {
     storySubtitle = text(state.storySubtitle) || null;
     storyDescription = text(state.storyDescription) || null;
     storyDetails = text(state.storyDetails) || null;
+    bookConcept = window.BookOutline?.readConcept(state) || {};
     storyCharacters = Array.isArray(state.storyCharacters) ? state.storyCharacters.map(character => ({
         ...(character && typeof character === 'object' && !Array.isArray(character) ? character : {}),
         name: text(character?.name),
@@ -505,6 +509,7 @@ function resetStory() {
     storySubtitle = null;
     storyDescription = null;
     storyDetails = null;
+    bookConcept = {};
     storyCharacters = null;
     selectedIndex = null;
     updateChapterAnchor(null, 'replace');
@@ -1191,6 +1196,7 @@ function buildOutlineToolOutput(includeChapterTexts = false) {
     return {
         title: storyTitle || null,
         subtitle: storySubtitle || null,
+        ...bookConcept,
         description: storyDescription || null,
         storyDetails: storyDetails || null,
         characters: storyCharacters || null,
@@ -1335,6 +1341,9 @@ function parseChatElementPath(path) {
 function resolveChatElementPath(path, includeChapterTexts) {
     const tokens = parseChatElementPath(path);
     if (tokens.length === 1) {
+        if (Object.hasOwn(window.BookOutline?.conceptFields || {}, tokens[0])) {
+            return {set: v => { bookConcept[tokens[0]] = v; }};
+        }
         switch (tokens[0]) {
             case 'title': return {set: v => { storyTitle = v; }};
             case 'subtitle': return {set: v => { storySubtitle = v; }};
@@ -1782,6 +1791,7 @@ async function performGenerateOutline(foreground, revision, forPlayback, signal)
         storySubtitle = result.subtitle;
         storyDescription = result.description;
         storyDetails = result.storyDetails;
+        bookConcept = BookOutline.readConcept(result);
         storyCharacters = result.characters;
         outline = result.chapters;
         selectedIndex = null;
@@ -1912,7 +1922,8 @@ function renderOutline() {
     if (storySchemeContainer) storySchemeContainer.innerHTML = '';
     outlineList.innerHTML = '';
 
-    const hasStoryScheme = storyTitle || storySubtitle || storyDescription || storyDetails ||
+    const conceptDisclosure = window.BookOutline?.conceptDisclosure(bookConcept, escapeHtml) || '';
+    const hasStoryScheme = storyTitle || storySubtitle || storyDescription || storyDetails || conceptDisclosure ||
         (storyCharacters && storyCharacters.length);
     if (storySchemeContainer && hasStoryScheme) {
         const metadataDiv = document.createElement('div');
@@ -1933,6 +1944,7 @@ function renderOutline() {
             description.textContent = storyDescription;
             if (storyDetails) {
                 description.dataset.bsTitle = storyDetails;
+                description.dataset.bsCustomClass = 'story-details-tooltip';
                 description.tabIndex = 0;
             }
             metadataDiv.appendChild(description);
@@ -1943,6 +1955,7 @@ function renderOutline() {
             details.lastElementChild.textContent = storyDetails;
             metadataDiv.appendChild(details);
         }
+        metadataDiv.insertAdjacentHTML('beforeend', conceptDisclosure);
         if (storyCharacters && storyCharacters.length) {
             const charactersDiv = document.createElement('div');
             charactersDiv.className = 'mt-2';
@@ -2181,6 +2194,7 @@ function generateChapter(idx, foreground = true, options = {}) {
                 subtitle: storySubtitle,
                 description: storyDescription,
                 storyDetails,
+                ...bookConcept,
                 characters: storyCharacters
             };
 
@@ -2881,6 +2895,7 @@ function buildStoryExportPayload() {
             storySubtitle,
             storyDescription,
             storyDetails,
+            ...bookConcept,
             storyCharacters,
             selectedIndex
         },

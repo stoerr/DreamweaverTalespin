@@ -48,6 +48,7 @@
                 <include>detail-tooltips.js</include>
                 <include>detail-tooltips.css</include>
                 <include>chapter-body.js</include>
+                <include>book-outline.js</include>
                 <include>createstory.js</include>
                 <include>realtime-speech.js</include>
                 <include>sw.js</include>
