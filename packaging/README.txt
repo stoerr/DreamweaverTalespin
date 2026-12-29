@@ -27,7 +27,7 @@ Setup
    - baseUrl     public URL of the server, used in feeds and links; must match
                  port, e.g. http://localhost:3100
    - adminToken  random secret for uploads, manual image generation, and
-                 /logs (username: logs). An empty value disables these actions.
+                 /logs. An empty value disables these actions.
                  Use HTTPS for remote access.
    - importToken optional read-only key for loading stories into the browser
                  app across origins.

@@ -2,6 +2,7 @@
 
 - Always read Requirements.md first before starting to code to get an understanding what this is about. This file is
   most important and authoritative for the requirements.
+- At the start of each new session, fetch `origin/develop` and rebase your working branch onto it before editing. Preserve existing local changes when doing so.
 - Do not run the server yourself, also not for testing. Let the user run it at the end. Do not try to test yourself
   except if explicitly told to do so.
 - Do not generate a summary file afterwards.
