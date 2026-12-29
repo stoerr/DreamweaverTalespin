@@ -80,7 +80,7 @@ async function callOpenAI(apiKey, messages, opts = {}) {
 /**
  * Parse outline text (JSON or fallback to legacy format) into structured data
  * @param {string} text - Raw outline text from AI (JSON or legacy line format)
- * @returns {{title: string|null, subtitle: string|null, description: string|null, characters: Array<{name: string, description: string}>|null, chapters: Array<{title: string, description: string, details: string, chapterText: null}>}} - Parsed outline with title and entries
+ * @returns {{title: string|null, subtitle: string|null, description: string|null, storyDetails: string|null, characters: Array<{name: string, description: string, characterDetails?: string}>|null, chapters: Array<{title: string, description: string, details: string, chapterText: null}>}} - Parsed outline with title and entries
  */
 function parseOutline(text) {
     // Try to parse as JSON first
@@ -98,6 +98,7 @@ function parseOutline(text) {
                 title: json.title || null,
                 subtitle: json.subtitle || null,
                 description: json.description || null,
+                storyDetails: typeof json.storyDetails === 'string' ? json.storyDetails : null,
                 characters: json.characters || null,
                 chapters: entries
             };
@@ -128,6 +129,7 @@ function parseOutline(text) {
         title: null,
         subtitle: null,
         description: null,
+        storyDetails: null,
         characters: null,
         chapters: entries
     };
@@ -154,7 +156,7 @@ function getLanguageInstruction(languageCode) {
  * @param {string|null} languageCode - Optional language code
  * @param {string|null} model - Optional model name (defaults to defaultmodel)
  * @param {Object} options - Optional {signal: AbortSignal}
- * @returns {Promise<{title: string|null, subtitle: string|null, description: string|null, characters: Array<{name: string, description: string}>|null, chapters: Array<{title: string, description: string, details: string, chapterText: null}>}>} - Generated outline with title
+ * @returns {Promise<ReturnType<typeof parseOutline>>} - Generated outline with title
  */
 async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode = null, model = null, {signal} = {}) {
     const messages = [];
@@ -212,7 +214,7 @@ async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode =
  * @param {Array<{title: string, description: string, chapterText: string|null}>} priorChapters - Previous chapters for context
  * @param {string} storyPrompt - Original story prompt
  * @param {string|null} languageCode - Optional language code
- * @param {Object|null} bookMetadata - Book metadata {title: string, subtitle: string, description: string, characters: Array}
+ * @param {Object|null} bookMetadata - Story and character context from the outline
  * @param {string|null} model - Optional model name (defaults to defaultmodel)
  * @param {Object} options - Optional {signal: AbortSignal}
  * @returns {Promise<string>} - Generated chapter text
@@ -224,11 +226,12 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
     let contextInfo = "";
 
     // Add book metadata as JSON context if available
-    if (bookMetadata && (bookMetadata.subtitle || bookMetadata.description || bookMetadata.characters)) {
+    if (bookMetadata && (bookMetadata.subtitle || bookMetadata.description || bookMetadata.storyDetails || bookMetadata.characters)) {
         contextInfo += '\n\nBook context:\n```json\n' + JSON.stringify({
             title: bookMetadata.title,
             subtitle: bookMetadata.subtitle,
             description: bookMetadata.description,
+            storyDetails: bookMetadata.storyDetails,
             characters: bookMetadata.characters
         }, null, 2) + '\n```';
     }
@@ -394,11 +397,11 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
     const callId = 'call_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
     const langInstr = getLanguageInstruction(languageCode);
     const outlineDescription = opts.includeChapterTexts
-        ? 'Returns the current story outline (title, subtitle, description, characters and the chapter titles, short descriptions, details and the chapter texts generated so far).'
-        : 'Returns the current story outline (title, subtitle, description, characters and the chapter titles, short descriptions and details). Chapter texts are not included.';
+        ? 'Returns the story outline, including storyDetails, characterDetails, chapter details, and the chapter texts generated so far.'
+        : 'Returns the story outline, including storyDetails, characterDetails, and chapter details. Chapter texts are not included.';
     const changeDescription = 'Changes one text field of the story outline (the JSON returned by get_story_outline). '
         + 'Change one field per call; several calls may be made in parallel. '
-        + 'path: the path of the field, e.g. title, subtitle, description, characters[2].name, characters[2].description, '
+        + 'path: the path of the field, e.g. title, subtitle, description, storyDetails, characters[2].name, characters[2].description, characters[2].characterDetails, '
         + 'chapters[0].chaptertitle, chapters[0].chaptershortdescription, chapters[0].chapterdetails'
         + (opts.includeChapterTexts ? ', chapters[0].chaptertext' : '') + '. '
         + 'text: the new text for that field only.';

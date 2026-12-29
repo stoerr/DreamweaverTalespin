@@ -1,0 +1,22 @@
+.detail-tooltip {
+    --bs-tooltip-max-width: min(42rem, calc(100vw - 2rem));
+    --bs-tooltip-color: #000;
+    --bs-tooltip-bg: #fff;
+    --bs-tooltip-opacity: 1;
+}
+
+.detail-tooltip .tooltip-inner {
+    max-height: min(60vh, 30rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .25);
+    text-align: left;
+    white-space: pre-wrap;
+}
+
+.story-details-text {
+    margin-top: .5rem;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
