@@ -164,6 +164,10 @@ class PlaybackSession {
         this.paused = false;
         this.phase = 'buffering';
         this.realtimeAudio = null;
+        this.browserMediaAudio = null;
+        this.browserMediaURL = null;
+        this.browserMediaCommand = 0;
+        this.browserMediaPriming = false;
         this.audioUnlockURL = null;
         this.lastAudioURL = null;
         this.realtimePlayer = null;
@@ -967,39 +971,61 @@ function setupSectionSwipeNavigation(sections) {
         gesture = null;
     }
 
+    function viewportScale() {
+        return window.visualViewport?.scale || 1;
+    }
+
+    function zoomChanged() {
+        return gesture && Math.abs(viewportScale() - gesture.scale) > 0.02;
+    }
+
+    window.visualViewport?.addEventListener('resize', () => {
+        if (zoomChanged()) gesture = null;
+        if (Math.abs(viewportScale() - 1) > 0.02) stopSettling();
+    });
     window.addEventListener('scroll', () => {
+        if (zoomChanged()) gesture = null;
         if (gesture?.target) align(gesture.target);
-        else if (settling) align(settling);
+        else if (settling && Math.abs(viewportScale() - 1) <= 0.02) align(settling);
     }, {passive: true});
     window.addEventListener('wheel', stopSettling, {passive: true});
     document.addEventListener('touchstart', event => {
         stopSettling();
-        if (gesture) {
-            if (event.cancelable) event.preventDefault();
-            if (event.touches.length > 2) gesture.ended = true;
+        if (event.touches.length > 2) {
+            gesture = null;
             return;
         }
-        if (event.touches.length !== 2) return;
+        if (gesture || event.touches.length !== 2 || Math.abs(viewportScale() - 1) > 0.02) return;
         const touches = Array.from(event.touches);
         if (touches.some(touch => isExcluded(touch.target))) return;
 
-        if (event.cancelable) event.preventDefault();
+        // Don't cancel touchstart: doing so prevents native pinch zoom before
+        // we can distinguish it from a parallel two-finger swipe.
         gesture = {
             points: touches.map(touch => ({id: touch.identifier, x: touch.clientX, y: touch.clientY})),
             x: (touches[0].clientX + touches[1].clientX) / 2,
+            distance: Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY),
+            scale: viewportScale(),
             startScrollY: window.scrollY,
+            claimed: false,
             fired: false,
             ended: false,
             target: null
         };
-    }, {capture: true, passive: false});
+    }, {capture: true, passive: true});
 
     document.addEventListener('touchmove', event => {
         if (!gesture) return;
-        if (event.cancelable) event.preventDefault();
-        if (gesture.fired || gesture.ended) return;
+        if (zoomChanged()) {
+            gesture = null;
+            return;
+        }
+        if (gesture.fired || gesture.ended) {
+            if (gesture.claimed && event.cancelable) event.preventDefault();
+            return;
+        }
         if (event.touches.length !== 2) {
-            gesture.ended = true;
+            gesture = null;
             return;
         }
         const touches = Array.from(event.touches);
@@ -1008,7 +1034,7 @@ function setupSectionSwipeNavigation(sections) {
             return touch ? {dx: touch.clientX - point.x, dy: touch.clientY - point.y} : null;
         });
         if (movement.some(point => !point)) {
-            gesture.ended = true;
+            gesture = null;
             return;
         }
         const [first, second] = movement;
@@ -1016,6 +1042,24 @@ function setupSectionSwipeNavigation(sections) {
         const dy = (first.dy + second.dy) / 2;
         const vertical = Math.abs(dy);
         const relativeChange = Math.hypot(first.dx - second.dx, first.dy - second.dy);
+        const separation = Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+
+        // A change in finger separation or opposite directions identifies a
+        // pinch. Leave it entirely to the browser, including all later moves.
+        if (!gesture.claimed && (Math.abs(separation - gesture.distance) > Math.max(6, vertical * 0.35) ||
+            (first.dy * second.dy < 0 && relativeChange > 6))) {
+            gesture = null;
+            return;
+        }
+
+        // Claim only clearly parallel vertical motion, as early as possible,
+        // before the actual snap threshold. Ambiguous movement remains native.
+        if (!gesture.claimed && vertical >= 8 && vertical >= 1.5 * Math.abs(dx) &&
+            first.dy * second.dy > 0 && relativeChange <= Math.max(5, vertical * 0.6)) {
+            gesture.claimed = true;
+        }
+        if (!gesture.claimed) return;
+        if (event.cancelable) event.preventDefault();
         if (vertical < minDistance || vertical < 1.5 * Math.abs(dx) ||
             first.dy * second.dy <= 0 || relativeChange > Math.max(12, vertical * 0.75)) return;
 
@@ -1026,11 +1070,18 @@ function setupSectionSwipeNavigation(sections) {
 
     document.addEventListener('touchend', event => {
         if (!gesture) return;
+        if (!gesture.claimed || zoomChanged()) {
+            gesture = null;
+            return;
+        }
         if (event.cancelable) event.preventDefault();
         if (event.touches.length === 0) finishGesture();
         else gesture.ended = true;
     }, {capture: true, passive: false});
-    document.addEventListener('touchcancel', finishGesture, {capture: true, passive: true});
+    document.addEventListener('touchcancel', () => {
+        if (zoomChanged()) gesture = null;
+        else finishGesture();
+    }, {capture: true, passive: true});
 }
 
 function setSectionCollapsed(bar, collapsed) {
@@ -2926,7 +2977,9 @@ function startPlayback(chapterIdx = null, startChar = 0, {paused = false} = {}) 
         session.resumePromise = new Promise(resolve => { session.resume = resolve; });
     }
     activePlayback = session;
-    if (!session.browserVoiceMode) {
+    if (session.browserVoiceMode) {
+        startBrowserVoiceMedia(session);
+    } else {
         // Unlock the same HTML audio element in the initiating user gesture.
         // The tiny silent sample ends on its own; actual speech replaces it
         // after synthesis. No silent loop or separate background audio.
@@ -2972,6 +3025,13 @@ function stopPlayback(keepWakeLock = false) {
         // Abort the socket and stop only this session's scheduled audio.
         session.controller.abort();
         session.realtimePlayer?.close();
+        if (session.browserMediaAudio) {
+            session.browserMediaAudio.pause();
+            session.browserMediaAudio.removeAttribute('src');
+            session.browserMediaAudio.load();
+            session.browserMediaAudio.remove();
+        }
+        if (session.browserMediaURL) URL.revokeObjectURL(session.browserMediaURL);
         if (session.realtimeAudio) {
             session.realtimeAudio.pause();
             session.realtimeAudio.removeAttribute('src');
@@ -3023,6 +3083,7 @@ function setPlaybackPaused(paused) {
         session.resumePromise = new Promise(resolve => { session.resume = resolve; });
         saveCurrentPlaybackPosition(session);
         setRealtimeAudioPaused(session, true);
+        setBrowserVoiceMediaPaused(session, true);
         if (session.utterance) window.speechSynthesis.pause();
         logActivity('⏸️ Playback paused');
     } else {
@@ -3031,10 +3092,84 @@ function setPlaybackPaused(paused) {
         session.resumePromise = null;
         // If still buffering, the playback loop will start audio when ready.
         setRealtimeAudioPaused(session, false);
+        setBrowserVoiceMediaPaused(session, false);
         if (session.utterance) window.speechSynthesis.resume();
         logActivity('▶️ Playback resumed');
     }
     updatePlayButtonState();
+}
+
+// SpeechSynthesis has no HTML media element of its own. A local, genuinely
+// silent audio track provides a best-effort Media Session target for headsets.
+// It exists only for this playback session; never keep it playing after Stop.
+function startBrowserVoiceMedia(session) {
+    try {
+        const audio = document.createElement('audio');
+        audio.hidden = true;
+        audio.loop = true;
+        audio.preload = 'auto';
+        // Ten seconds of 24kHz 16-bit mono zero samples, no network request.
+        // Do not mute the element: some browsers ignore muted media controls.
+        session.browserMediaURL = URL.createObjectURL(window.RealtimeSpeech.wavBlob([new Uint8Array(24000 * 2 * 10)]));
+        audio.src = session.browserMediaURL;
+        session.browserMediaAudio = audio;
+        document.body.appendChild(audio);
+        // Fallback when the OS changes the element directly rather than
+        // delivering an explicit MediaSession action. State checks avoid loops.
+        audio.addEventListener('pause', () => {
+            if (session.isCurrent() && !session.paused && audio.paused && !audio.error) {
+                logActivity('🎧 Browser voice media paused');
+                setPlaybackPaused(true);
+            }
+        });
+        audio.addEventListener('play', () => {
+            if (session.isCurrent() && session.paused && !audio.paused && !session.browserMediaPriming) {
+                logActivity('🎧 Browser voice media resumed');
+                setPlaybackPaused(false);
+            }
+        });
+        audio.addEventListener('error', () => {
+            if (session.isCurrent() && audio.error) logActivity('⚠️ Browser voice media controls unavailable: ' + audio.error.code);
+        });
+        if (session.paused) {
+            // A paragraph jump can create a new paused session. Unlock its
+            // carrier in this user gesture, then leave it paused for Resume.
+            session.browserMediaPriming = true;
+            const finish = () => {
+                session.browserMediaPriming = false;
+                if (session.isCurrent() && session.paused) audio.pause();
+            };
+            try {
+                Promise.resolve(audio.play()).then(finish, error => {
+                    finish();
+                    if (session.isCurrent() && error.name !== 'AbortError') logActivity('⚠️ Browser voice media controls unavailable: ' + error.message);
+                });
+            } catch (error) {
+                finish();
+                logActivity('⚠️ Browser voice media controls unavailable: ' + error.message);
+            }
+        } else setBrowserVoiceMediaPaused(session, false);
+    } catch (error) {
+        logActivity('⚠️ Browser voice media controls unavailable: ' + error.message);
+    }
+}
+
+function setBrowserVoiceMediaPaused(session, paused) {
+    const audio = session.browserMediaAudio;
+    if (!audio) return;
+    const command = ++session.browserMediaCommand;
+    if (paused) {
+        audio.pause();
+        return;
+    }
+    const fail = error => {
+        if (session.isCurrent() && command === session.browserMediaCommand) {
+            logActivity('⚠️ Browser voice media controls unavailable: ' + (error?.message || String(error)));
+        }
+        // The helper is optional: never interrupt SpeechSynthesis on failure.
+    };
+    try { Promise.resolve(audio.play()).catch(fail); }
+    catch (error) { fail(error); }
 }
 
 function setRealtimeAudioPaused(session, paused) {
