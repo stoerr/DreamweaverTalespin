@@ -56,7 +56,7 @@ chatModel=${CHAT_MODEL}
 imageModel=${IMAGE_MODEL}
 ttsModel=tts-1
 voice=alloy
-importToken=${TOKEN}
+adminToken=${TOKEN}
 EOF
 
 cat > "$WORK/export.json" <<'EOF'

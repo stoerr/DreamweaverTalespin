@@ -90,7 +90,8 @@ The install directory (`~/DreamweaverTalespin` above) contains the program only.
    Review these fields in `server.conf`:
    - `port`: listen port (example: `3100`).
    - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
-   - `importToken`: key checked by `uploadstory.sh` and the SPA's server transfer actions. Change `change-me` to your own value. Set a key to enable transfers from a SPA on another origin. An empty value disables the server's key check.
+   - `adminToken` enables story uploads, manual image generation, and the direct-access `/logs` viewer. Generate a random token (for example with `openssl rand -hex 32`) and use HTTPS for remote access. Sign in to `/logs` as `logs` with that token to see recent lines from `logs/dreamweaver.log`. An empty token disables these actions. Existing installations must set `adminToken` and restart the server to enable them.
+   - `importToken` is an optional, separate read-only key for **Load from Server**. Configuring it enables cross-origin loading. With an empty key, the SPA hosted on the story server can load stories directly.
    - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
    - `chatModel`, `ttsModel`, `imageModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol` and `imageModel=gpt-image-2.5-flare`. Use models your API key has access to.
    - `imageQuality` and `imageSize` control newly generated cover images, chapter illustrations, and character sheets. The defaults are `low` and `1008x672` (width × height in pixels). You can override both settings in an individual story's `config.json`.
@@ -125,7 +126,7 @@ node ~/DreamweaverTalespin/storyserver/server.js
 
 ## Import a story
 
-Use **Transfer to Server** in the browser app to upload directly to the story server; when opened at `/weaver/`, the URL defaults to the current server. Enter its `importToken` and the story ID.
+Use **Transfer to Server** in the browser app and enter the server's `adminToken` and the story ID. When opened at `/weaver/`, the URL defaults to the current server.
 
 Alternatively, stories exported from the browser app ("Export Story Data") can be imported with:
 
@@ -135,13 +136,13 @@ Alternatively, stories exported from the browser app ("Export Story Data") can b
 
 - `<file.json>` must contain `"version": 1`. `-` reads from standard input.
 - `slug` is the story name in the URL. It defaults to the file name without extension and is required when reading from stdin.
-- Needs `curl` and a `server.conf` in the current directory with a port and a non-empty `importToken` that matches the server's.
+- Needs `curl` and a `server.conf` in the current directory with a port or server URL and the matching `adminToken`.
 
 ## Troubleshooting
 
 - **`start.sh` says it started, but the port does not answer.** Read `logs/dreamweaver.log`. A missing Node.js or a port already in use shows up there.
 - **`Missing OPENAI_API_KEY environment variable`** in the log: export `OPENAI_API_KEY` in the shell before `start.sh`, then restart with `stop.sh` and `start.sh`.
-- **Import fails with 401 Unauthorized:** the `importToken` in `server.conf` does not match the one the server uses. Restart the server after changing `server.conf`.
+- **Upload returns 401** when the supplied admin token is missing or incorrect. **Upload returns 403** when the server has no admin token configured. Restart the server after changing `server.conf`.
 - **Port already in use:** change `port` and `baseUrl` in `server.conf`.
 
 ## Media downloads

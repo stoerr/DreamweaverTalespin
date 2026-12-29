@@ -65,7 +65,7 @@ Story-specific endpoints are under /stories/{slug}/….
 • POST /stories/{slug} with JSON body (version 1 export)
     • Creates stories/{slug}/config.json and outline.json from the provided export payload. Writes provided chapter texts to chapters/NNN.md when present.
     • 201 Created on success.
-    • For browser uploads, configure importToken in server.conf and use it in the X-Story-Import-Token header. The import endpoint supports cross-origin POST and OPTIONS when the token is configured; no cookies are used. Use HTTPS for remote browser access.
+    • Configure adminToken in server.conf and send it in the X-Story-Admin-Token header. The upload endpoint supports cross-origin POST and OPTIONS when the token is configured. Use HTTPS for remote browser access.
     • Exports using Browser Voice or Realtime speech use the server's own speech model and voice for downloadable audio.
     • 400 Bad Request on invalid JSON/unsupported version.
     • 409 Conflict if story already exists.
@@ -78,6 +78,11 @@ Story-specific endpoints are under /stories/{slug}/….
 2.0 Global story index
 • GET /storyindex.html (or /storyindex)
     • 200 OK + text/html: lists all stories discovered under stories/{slug}/ that contain a config.json, showing title, language, story idea, and whether the outline exists. Links into each /stories/{slug}/index.html. Shows existing cover thumbnails without initiating generation for stories that lack covers.
+
+2.0 Server log viewer
+• GET or HEAD /logs redirects to /logs/ when enabled. The viewer has no links from other pages.
+• `adminToken` in `server.conf` enables the viewer. HTTP Basic authentication uses the username `logs` and the admin token as its password. Use HTTPS for remote access.
+• A successful GET renders up to 250 recent lines from `logs/dreamweaver.log`, reading at most 128 KiB. An empty token returns 404. Missing or invalid credentials return 401. Responses are marked for no caching and no indexing.
 
 2.0 Story landing page
 • GET /stories/{slug}/ (or /stories/{slug}/index.html)
@@ -149,7 +154,7 @@ Responses:
 • 404 Not Found if the story or outline is missing, or a HEAD request finds neither a cover nor an active job.
 
 • The story page can request a new cover via POST /stories/{slug}/cover-generation with the X-Story-Action header set to regenerate-cover. The server returns 202 and the current cover version, then generates the replacement in the background using the character sheets already on disk. A successful job atomically replaces the cover.
-• The cover button opens a dialog with an optional prompt. The request accepts an optional JSON `changes` string of up to 2,000 characters, which is added to the cover prompt.
+• The cover button opens a dialog for the admin token and an optional prompt. The request accepts an optional JSON `changes` string of up to 2,000 characters, which is added to the cover prompt.
 • GET /stories/{slug}/cover-generation returns 202 while cover generation is running and 200 with the available cover version (or null) when idle. The page swaps in the new image once it has loaded.
 
 2.9 Character sheets
@@ -157,7 +162,7 @@ Responses:
 • The filename uses ASCII letters and digits, with a 1-based outline number and the character name. 200 when the sheet exists, 202 while artwork generation is running, or 404 when no sheet or active artwork job exists. Numeric URLs still serve saved portrait sheets.
 • New sheets use the configured image size and carry a caption with the name from the outline. When a legacy portrait sheet is available, the server uses it as a visual reference for the new sheet.
 • Each character has a regeneration button. POST /stories/{slug}/characters/{filename}/generation with X-Story-Action set to regenerate-character-sheet starts or joins a background job and returns 202 plus the current sheet version. GET on the same route returns 202 while work is pending and 200 with the available version (or null) when idle. The old image stays visible until a replacement has loaded.
-• The regeneration button opens a dialog with an optional prompt. The request accepts a JSON `changes` string of up to 2,000 characters. The current sheet is used as the image reference. If a sheet job is already running, a request with changes returns 409 and the page keeps the unsent text for a retry.
+• The regeneration button opens a dialog for the admin token and an optional prompt. The request accepts a JSON `changes` string of up to 2,000 characters. The current sheet is used as the image reference. If a sheet job is already running, a request with changes returns 409 and the page keeps the unsent text for a retry.
 • For a new cover, the server first generates the missing sheets and then gives all of them to the image model as visual references alongside the cover prompt. For more than 16 characters, FFmpeg groups the sheets into reference grids for the image API. If a sheet fails, a later story-page request can retry it while reusing the completed sheets.
 
 2.10 Chapter illustrations
@@ -165,6 +170,10 @@ Responses:
 • Returns 200 with image/jpeg when an illustration exists, 202 when the first illustration is pending, or 404 for an unknown chapter or unavailable image. Both methods only read artwork or its status.
 • Chapter image generation starts only when requested from the story page. Once the character sheets are ready, POST /stories/{slug}/chapter-image-generation with X-Story-Action set to generate-chapter-images starts a background batch. It uses each chapter's outline, an excerpt of any available chapter text, and the same character sheet references across the batch. Existing images remain visible until their JPEG replacements are ready.
 • GET /stories/{slug}/chapter-image-generation returns the pending chapter numbers and the available image versions for the story.
+
+2.11 Administrative requests
+• Story uploads and explicitly requested cover, character sheet, and chapter image generation require the configured adminToken in the X-Story-Admin-Token header. These POST requests return 401 for a missing or incorrect token and 403 if no admin token is configured.
+• Public story reads, artwork status polling, and lazy image, EPUB, MP3, and ZIP generation remain available without an admin token.
 
 ⸻
 
@@ -176,5 +185,7 @@ Responses:
 • Generate missing chapters in sequence, using prior chapter bodies for context. Normalize repeated leading title headings and descriptions on import, generation and read. Leave existing Markdown on disk untouched.
 • Generate audio in bounded chunks. FFmpeg adds tags and available artwork before the final atomic rename. The server may prefetch the following chapter.
 • Build ZIP and EPUB downloads to temporary files, then publish and reuse completed archives. The ZIP playlist uses local filenames.
+• EPUBs include the cover, saved chapter illustrations, and a Characters section for saved character sheets. The EPUB title includes the subtitle when available. The story description is stored as separate metadata. The server rebuilds a cached EPUB when its metadata or artwork changes.
+• EPUB metadata identifies Dreamweaver Talespin as the author and www.stoerr.net as the publisher. The publication date comes from the outline's generation timestamp, with the outline file's timestamp as a fallback for older stories and SPA imports.
 • Build the feed and HTTP playlist per request with the configured baseUrl or localhost and the listening port. Enclosure lengths are zero until the audio exists.
 • Import a validated version 1 story into a temporary directory, then rename it into place. Duplicate or concurrent imports return 409. Use a new slug for a new version.

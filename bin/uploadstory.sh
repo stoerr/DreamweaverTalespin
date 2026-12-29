@@ -4,7 +4,7 @@
 #   11 slug required when reading from stdin
 #   12 server.conf not found in the working directory
 #   13 no url/baseUrl/port in server.conf
-#   14 importToken missing in server.conf
+#   14 adminToken missing in server.conf
 #   15 input file not found
 #   16 could not reach the server (curl failed)
 #   17 server answered with a non-2xx HTTP status
@@ -57,7 +57,7 @@ if [[ -z "$BASE_URL" && -n "$PORT" ]]; then
   BASE_URL="http://localhost:${PORT}"
 fi
 
-TOKEN="$(get_conf_value importToken)"
+TOKEN="$(get_conf_value adminToken)"
 
 if [[ -z "$BASE_URL" ]]; then
   echo "No url/baseUrl/port found in $CONF_FILE" >&2
@@ -65,7 +65,7 @@ if [[ -z "$BASE_URL" ]]; then
 fi
 
 if [[ -z "$TOKEN" ]]; then
-  echo "importToken not found in $CONF_FILE" >&2
+  echo "adminToken not found in $CONF_FILE" >&2
   exit 14
 fi
 
@@ -84,7 +84,7 @@ trap 'rm -f "$RESPONSE_FILE"' EXIT
 
 if ! HTTP_CODE="$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -X POST "${BASE_URL%/}/stories/${SLUG}" \
   -H "Content-Type: application/json" \
-  -H "X-Story-Import-Token: ${TOKEN}" \
+  -H "X-Story-Admin-Token: ${TOKEN}" \
   "${BODY[@]}")"; then
   echo "Upload failed: could not reach ${BASE_URL}" >&2
   exit 16

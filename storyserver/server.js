@@ -26,6 +26,7 @@ function loadServerConfig() {
         voice: 'alloy',
         serviceTier: null,
         importToken: null,
+        adminToken: null,
         baseUrl: null,
         faviconPath: null
     };

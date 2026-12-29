@@ -26,10 +26,11 @@ Setup
    - port        listen port (example file: 3100; default without file: 3001)
    - baseUrl     public URL of the server, used in feeds and links; must match
                  port, e.g. http://localhost:3100
-   - importToken secret that uploadstory.sh sends. If set (the example uses
-                 "change-me"), the import is rejected with 401 unless the
-                 token matches, so change it to your own secret. If empty,
-                 no token is checked.
+   - adminToken  random secret for uploads, manual image generation, and
+                 /logs (username: logs). An empty value disables these actions.
+                 Use HTTPS for remote access.
+   - importToken optional read-only key for loading stories into the browser
+                 app across origins.
    - chatModel, ttsModel, imageModel, voice, temperature: OpenAI settings; defaults are fine.
    - imageQuality and imageSize control newly generated artwork. Defaults are low and 1008x672 (width x height).
    - storiesDir  where stories are stored (default ./stories).
@@ -54,7 +55,7 @@ To run in the foreground instead: node INSTALL_DIR/storyserver/server.js
 
 Importing a story
 -----------------
-In the browser app, use Transfer to Server, enter the importToken and story ID,
+In the browser app, use Transfer to Server, enter the adminToken and story ID,
 and upload. When opened at /weaver/, the server URL is prefilled.
 Alternatively:
     INSTALL_DIR/bin/uploadstory.sh <file|-> [slug]
@@ -64,7 +65,6 @@ Alternatively:
 - slug is the story name in the URL. It defaults to the file name without
   extension; it is required when reading from stdin.
 - Needs curl and a server.conf in the current directory with a port (or
-  url/baseUrl) and an importToken. The importToken must be non-empty for the
-  script, and must equal the one the server runs with.
+  url/baseUrl) and the adminToken configured on the server.
 - Fails with a non-zero exit code if the server rejects the import
   (e.g. 400 Unsupported version, 401 Unauthorized, 409 story exists).
