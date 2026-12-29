@@ -13,7 +13,9 @@ const DEFAULT_TTS_MODEL = 'tts-1';
 const DEFAULT_VOICE = 'alloy';
 const DEFAULT_IMAGE_MODEL = 'gpt-image-2.5-flare';
 const DEFAULT_IMAGE_QUALITY = 'low';
-const DEFAULT_IMAGE_SIZE = '1008x672';
+// Smallest exact 16:9 size accepted by GPT Image 2: both edges are multiples of 16,
+// and the pixel count must be at least 655,360.
+const DEFAULT_IMAGE_SIZE = '1280x720';
 const MAX_IMAGE_REFERENCES = 16;
 const STORIES_DIR = path.resolve(process.cwd(), 'stories');
 
@@ -1075,12 +1077,12 @@ async function loadCharacterSheetReferences(paths, characters) {
             const frames = Math.min(gridSize, files.length - offset);
             const columns = Math.ceil(Math.sqrt(frames));
             const rows = Math.ceil(frames / columns);
-            const width = Math.max(6, Math.floor(Math.min(384, 1536 / Math.max(columns, rows)) / 6) * 6);
-            const height = width * 2 / 3;
+            const width = Math.max(16, Math.floor(Math.min(384, 1536 / Math.max(columns, rows)) / 16) * 16);
+            const height = width * 9 / 16;
             const grid = path.join(dir, grids.length + '.jpg');
             await runTool('ffmpeg', [
                 '-nostdin', '-loglevel', 'error', '-reinit_filter', '0', '-start_number', String(offset + 1), '-i', 'sheet-%d.jpg',
-                '-vf', `scale=${width}:${height},tile=${columns}x${rows}:nb_frames=${frames}:padding=4:color=white`,
+                '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=white,setsar=1,tile=${columns}x${rows}:nb_frames=${frames}:padding=4:color=white`,
                 '-frames:v', '1', '-update', '1', grid
             ], dir);
             grids.push(await fs.promises.readFile(grid));

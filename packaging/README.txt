@@ -32,7 +32,7 @@ Setup
    - importToken optional read-only key for loading stories into the browser
                  app across origins.
    - chatModel, ttsModel, imageModel, voice, temperature: OpenAI settings; defaults are fine.
-   - imageQuality and imageSize control newly generated artwork. Defaults are low and 1008x672 (width x height).
+   - imageQuality and imageSize control newly generated artwork. Defaults are low and 1280x720 (width x height).
    - storiesDir  where stories are stored (default ./stories).
 
 4. Export your OpenAI key in the shell that starts the server:
