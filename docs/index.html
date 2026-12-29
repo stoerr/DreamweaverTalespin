@@ -200,6 +200,23 @@
                                     <label class="form-check-label" for="chat-include-texts"
                                            data-bs-title="Include the full chapter texts in the request, in addition to the chapter summaries that are always included">Include chapter texts</label>
                                 </div>
+                                <select id="chat-examples" class="form-select form-select-sm w-auto mw-100" aria-label="Example chat requests"
+                                        data-bs-title="Replace the current draft or the last chat prompt">
+                                    <option value="">Example requests…</option>
+                                    <optgroup label="Evaluate">
+                                        <option value="Evaluate the book as a developmental editor. Identify its strongest element, the main issue holding it back, and the three highest-impact revisions. Cite specific chapters or scenes.">Editorial assessment</option>
+                                        <option value="Compare the chapter plan with the book concept. Where do the planned scenes deliver the emotional arc, reader expectations, and lasting impact? Identify the biggest gaps and suggest how to fill them.">Check the book concept against the plan</option>
+                                        <option value="Review the pacing chapter by chapter. Flag where the story stalls, rushes, or repeats itself, and propose specific cuts, expansions, or changes in order.">Evaluate pacing and structure</option>
+                                        <option value="Check the timeline, character knowledge, motivations, and cause and effect across chapters. List any contradictions and propose the smallest coherent repair for each.">Check continuity</option>
+                                    </optgroup>
+                                    <optgroup label="Improve">
+                                        <option value="Propose three stronger openings for chapter one. For each, describe the opening scene, the question it raises for the reader, and how it prepares the rest of the book. Recommend one.">Strengthen the opening</option>
+                                        <option value="Strengthen the main characters' arcs. Identify where each needs a clearer desire, a more difficult choice, or a more convincing change. Suggest concrete edits to the chapters concerned.">Improve the character arcs</option>
+                                        <option value="Review the ending for payoffs. Identify which promises and setups need a stronger resolution, then propose specific revisions that reinforce the desired lasting impact.">Improve the ending and payoffs</option>
+                                        <option value="Make the book's distinctive premise more visible. Suggest three concrete changes to key scenes that set this story apart and fit its established tone and characters.">Make the key scenes more distinctive</option>
+                                        <option value="Find the weakest setup and payoff in the chapter plan. Revise the affected chapter descriptions so the setup is visible and the payoff feels earned, then summarize your changes.">Revise a setup and payoff</option>
+                                    </optgroup>
+                                </select>
                             </div>
                         </form>
                     </div>
@@ -329,6 +346,6 @@
 <script src="./realtime-speech.js?v=media-controls-1"></script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script src="./detail-tooltips.js?v=story-details-height-2"></script>
-<script src="./app.js?v=story-details-height-1"></script>
+<script src="./app.js?v=chat-examples-1"></script>
 </body>
 </html>

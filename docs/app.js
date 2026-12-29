@@ -1181,6 +1181,7 @@ function setupTextareaAutoResize() {
 // Chat: the input textarea grows to 5 rows on focus and shrinks to its text length on blur
 // The request object is the sole owner of the chat controls and pending reply.
 let activeChatRequest = null;
+let chatExampleEditor = null;
 
 function fitChatInputToText(area) {
     area.rows = 1;
@@ -1272,6 +1273,8 @@ function updateChatControls() {
     if (submitBtn) submitBtn.disabled = busy;
     const clearBtn = document.getElementById('chat-clear');
     if (clearBtn) clearBtn.disabled = busy;
+    const examples = document.getElementById('chat-examples');
+    if (examples) examples.disabled = busy;
     const abortBtn = document.getElementById('chat-abort');
     if (abortBtn) abortBtn.disabled = !busy;
     document.querySelectorAll('#chat-log textarea').forEach(area => { area.disabled = busy; });
@@ -1298,6 +1301,7 @@ function abortChatRequest() {
 // A story change must also discard chat messages and invalidate outstanding tool calls.
 function resetStoryChat() {
     cancelChatRequest();
+    chatExampleEditor = null;
     const log = document.getElementById('chat-log');
     window.detailTooltips?.dispose(log);
     log?.replaceChildren();
@@ -1412,6 +1416,7 @@ function setupChat() {
     const input = document.getElementById('chat-input');
     const submitBtn = document.getElementById('chat-submit');
     const abortBtn = document.getElementById('chat-abort');
+    const examples = document.getElementById('chat-examples');
     if (!form || !input) return;
     updateChatControls();
 
@@ -1420,9 +1425,21 @@ function setupChat() {
 
     // Keep the focused textarea expanded until the button's click submits the form.
     submitBtn?.addEventListener('pointerdown', event => {
-        if (event.isPrimary && event.button === 0 && document.activeElement === input) {
+        const focused = document.activeElement;
+        if (event.isPrimary && event.button === 0 && (focused === input || focused === chatExampleEditor)) {
             event.preventDefault();
         }
+    });
+
+    examples?.addEventListener('change', () => {
+        if (!examples.value || activeChatRequest) return;
+        const pastPrompts = document.querySelectorAll('#chat-log textarea');
+        const lastPrompt = pastPrompts[pastPrompts.length - 1];
+        const editor = input.value ? input : lastPrompt || input;
+        editor.value = examples.value;
+        chatExampleEditor = editor === input ? null : editor;
+        examples.value = '';
+        editor.focus();
     });
 
     // Enter submits, Shift+Enter inserts a newline
@@ -1437,6 +1454,7 @@ function setupChat() {
 
     document.getElementById('chat-clear')?.addEventListener('click', () => {
         if (activeChatRequest) return;
+        chatExampleEditor = null;
         const log = document.getElementById('chat-log');
         window.detailTooltips?.dispose(log);
         log?.replaceChildren();
@@ -1445,9 +1463,12 @@ function setupChat() {
 
     form.addEventListener('submit', (event) => {
         event.preventDefault();
-        const message = input.value.trim();
-        if (!message || activeChatRequest) return;
-        sendChat(message, null);
+        if (activeChatRequest) return;
+        const editor = !input.value.trim() && chatExampleEditor?.isConnected ? chatExampleEditor : input;
+        const message = editor.value.trim();
+        if (!message) return;
+        const entry = editor === input ? null : {msg: editor.closest('.chat-msg'), textEl: editor};
+        sendChat(message, entry);
     });
 }
 
@@ -1469,6 +1490,7 @@ async function sendChat(message, existingEntry) {
         refreshModelLists();
     }
 
+    chatExampleEditor = null;
     let userEntry = existingEntry;
     if (userEntry) {
         while (userEntry.msg.nextElementSibling) {
