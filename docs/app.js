@@ -2467,7 +2467,6 @@ transferForm.addEventListener('submit', async event => {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
             throw new Error('Use letters, numbers, hyphens and underscores for the story ID.');
         }
-        if (!loading && !outline.length) throw new Error('Generate an outline before transferring a story.');
         if (!loading) {
             refreshUploadToken();
             if (!transferKey.value.trim()) throw new Error('Enter the admin token for this server.');
@@ -2570,10 +2569,9 @@ function isServerStoryExport(payload) {
         [state.storyTitle, state.storySubtitle, state.storyDescription].every(optionalText) &&
         (state.storyCharacters == null || (Array.isArray(state.storyCharacters) && state.storyCharacters.every(character =>
             character && optionalText(character.name) && optionalText(character.description)))) &&
-        state.outline.every(chapter => chapter && typeof chapter.title === 'string' &&
+        state.outline.every(chapter => chapter && typeof chapter.title === 'string' && chapter.title.trim() &&
             [chapter.description, chapter.details, chapter.chapterText].every(optionalText)) &&
-        settings && typeof settings === 'object' && !Array.isArray(settings) &&
-        Object.entries(settings).every(([key, value]) => key === 'autoplay' ? typeof value === 'boolean' : optionalText(value));
+        (settings == null || (typeof settings === 'object' && !Array.isArray(settings)));
 }
 
 function readSavedStories() {
@@ -2882,20 +2880,13 @@ function applyImportedStoryData(payload, {prefetch = true, reportMissingSettings
     }
 }
 
-function applyImportedSettings(importedSettings) {
-    if (!importedSettings || typeof importedSettings !== 'object') {
+function applyImportedSettings(settings) {
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
         logActivity('⚠️ Imported data missing settings; keeping current configuration');
         return [];
     }
 
-    // Older exports have a single 'model' used for both steps
-    if ('model' in importedSettings) {
-        if (!('outlineModel' in importedSettings)) importedSettings.outlineModel = importedSettings.model;
-        if (!('chapterModel' in importedSettings)) importedSettings.chapterModel = importedSettings.model;
-    }
-
     const expectedKeys = [
-        'autoplay',
         'language',
         'outlineSystemPrompt',
         'chapterSystemPrompt',
@@ -2906,7 +2897,17 @@ function applyImportedSettings(importedSettings) {
         'openaiInstructions',
         'openaiTTSModel'
     ];
-    const missing = expectedKeys.filter(key => !(key in importedSettings));
+    const importedSettings = {};
+    for (const key of [...expectedKeys, 'browserVoice']) {
+        if (typeof settings[key] === 'string' || settings[key] === null) importedSettings[key] = settings[key];
+    }
+    if (typeof settings.autoplay === 'boolean') importedSettings.autoplay = settings.autoplay;
+    // Older exports have a single model for both steps.
+    if (typeof settings.model === 'string') {
+        if (!('outlineModel' in importedSettings)) importedSettings.outlineModel = settings.model;
+        if (!('chapterModel' in importedSettings)) importedSettings.chapterModel = settings.model;
+    }
+    const missing = ['autoplay', ...expectedKeys].filter(key => !(key in importedSettings));
 
     if ('autoplay' in importedSettings && autoplayCheckbox) {
         autoplayCheckbox.checked = !!importedSettings.autoplay;

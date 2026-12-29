@@ -2238,6 +2238,7 @@ async function exportStoryForSpa(slug, serverConfig) {
     if (raw.outlinePrompt || outline?.outlinePrompt) settings.outlineSystemPrompt = raw.outlinePrompt || outline.outlinePrompt;
     if (raw.chapterPrompt || outline?.chapterPrompt) settings.chapterSystemPrompt = raw.chapterPrompt || outline.chapterPrompt;
     if (raw.model || raw.chatModel || outline?.model) settings.chapterModel = raw.model || raw.chatModel || outline.model;
+    if (Number.isFinite(raw.temperature)) settings.temperature = raw.temperature;
     if (!Object.hasOwn(settings, 'openaiTTSModel') && raw.ttsModel) settings.openaiTTSModel = config.ttsModel;
     if (!Object.hasOwn(settings, 'openaiVoice') && raw.voice) settings.openaiVoice = config.voice;
     if (!Object.hasOwn(settings, 'openaiInstructions') && raw.ttsInstructions) settings.openaiInstructions = raw.ttsInstructions;
@@ -2251,7 +2252,7 @@ async function exportStoryForSpa(slug, serverConfig) {
             storyTitle: outline?.title || config.title || slug,
             storySubtitle: outline?.subtitle || raw.subtitle || null,
             storyDescription: outline?.description || raw.description || null,
-            storyCharacters: storyCharacters(outline),
+            storyCharacters: storyCharacters(outline || raw),
             outline: chapters,
             selectedIndex: selectedIndex === null || (Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < chapters.length)
                 ? selectedIndex : (chapters.length ? 0 : null)
@@ -2271,7 +2272,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid story ID or settings'};
     }
     const validText = value => value == null || typeof value === 'string';
-    if (!state || !Array.isArray(state.outline) || !state.outline.length ||
+    if (!state || !Array.isArray(state.outline) ||
         ![state.storyTitle, state.storySubtitle, state.storyDescription].every(validText) ||
         (state.storyCharacters != null && (!Array.isArray(state.storyCharacters) ||
             !state.storyCharacters.every(ch => ch && validText(ch.name) && validText(ch.description)))) ||
@@ -2312,7 +2313,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         language: settings.language || null,
         storyIdea: settings.storyPrompt || '',
         model: settings.chapterModel || settings.model || serverConfig.chatModel || DEFAULT_CHAT_MODEL,
-        temperature: settings.temperature !== undefined ? settings.temperature : (serverConfig.temperature !== undefined ? serverConfig.temperature : DEFAULT_TEMPERATURE),
+        temperature: Number.isFinite(settings.temperature) ? settings.temperature : (serverConfig.temperature ?? DEFAULT_TEMPERATURE),
         outlinePrompt: settings.outlineSystemPrompt || serverConfig.outlinePrompt || DEFAULT_OUTLINE_PROMPT,
         chapterPrompt: settings.chapterSystemPrompt || serverConfig.chapterPrompt || DEFAULT_CHAPTER_PROMPT,
         ttsModel: (!useServerSpeech && settings.openaiTTSModel) || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
@@ -2320,6 +2321,11 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         ttsInstructions: settings.openaiInstructions || '',
         spaSettings: spaPreferences(settings)
     };
+    if (!outline.chapters.length) {
+        config.subtitle = outline.subtitle;
+        config.description = outline.description;
+        config.characters = outline.characters;
+    }
     if (state.selectedIndex === null || (Number.isInteger(state.selectedIndex) && state.selectedIndex >= 0 && state.selectedIndex < outline.chapters.length)) {
         config.spaSelectedIndex = state.selectedIndex;
     }
@@ -2335,7 +2341,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         try {
             await ensureDir(paths.chaptersDir);
             await writeFileAtomic(paths.config, JSON.stringify(config, null, 2), 'utf8');
-            await writeFileAtomic(paths.outline, JSON.stringify(outline, null, 2), 'utf8');
+            if (outline.chapters.length) await writeFileAtomic(paths.outline, JSON.stringify(outline, null, 2), 'utf8');
 
             // write any provided chapter texts to markdown files
             for (var i = 0; i < outline.chapters.length; i++) {

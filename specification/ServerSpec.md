@@ -63,7 +63,7 @@ Story-specific endpoints are under /stories/{slug}/….
 
 2.0 Import story (server-side creation)
 • POST /stories/{slug} with JSON body (version 1 export)
-    • Creates stories/{slug}/config.json and outline.json from the provided export payload. Writes provided chapter texts to chapters/NNN.md when present.
+    • Creates stories/{slug}/config.json from the provided export payload. Creates outline.json when the export includes outline entries, and writes any provided chapter texts to chapters/NNN.md. An empty outline imports as a draft.
     • 201 Created on success.
     • Configure adminToken in server.conf and send it in the X-Story-Admin-Token header. The upload endpoint supports cross-origin POST and OPTIONS when the token is configured. Use HTTPS for remote browser access.
     • Exports using Browser Voice or Realtime speech use the server's own speech model and voice for downloadable audio.
@@ -72,6 +72,7 @@ Story-specific endpoints are under /stories/{slug}/….
 
 2.0 Export story to the SPA
 • GET /stories/{slug}/export.json returns the version 1 SPA export with the export timestamp, saved settings, outline, character descriptions, and available chapter texts. The Story tools menu offers the same JSON as a download. A story with only a config can be loaded as a draft. The endpoint does not generate an outline or chapter text.
+• Both applications accept the same storyState fields. The optional settings object contains application-specific key-value pairs. Each importer applies the settings it recognizes and ignores keys it does not support.
 • If importToken is configured, send it in the X-Story-Import-Token header. Same-origin downloads also accept X-Story-Admin-Token. Cross-origin loading remains available with the secondary read key.
 • 401 Unauthorized if a configured key is missing or incorrect. 404 Not Found if the story does not exist.
 
