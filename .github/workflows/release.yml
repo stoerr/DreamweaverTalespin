@@ -4,7 +4,7 @@ name: Release
 # 1. create branch release/vX.Y.Z from develop
 # 2. release:prepare on it (release commit + tag vX.Y.Z + next SNAPSHOT commit), nothing deployed yet
 # 3. push the branch and the tag, then release:perform deploys the zip to GitHub Packages
-# 4. only if that succeeded: open a PR release/vX.Y.Z -> develop and merge it (merge commit), delete the branch
+# 4. only if that succeeded: deploy the release tag to IONOS and Pages, and open a PR to squash-merge the version changes into develop
 on:
   workflow_dispatch:
     inputs:
@@ -18,9 +18,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  packages: write
-  pull-requests: write
+  contents: read
 
 # Never run two releases at the same time.
 concurrency:
@@ -30,6 +28,11 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
     env:
       REL_VERSION: ${{ inputs.releaseVersion }}
       DEV_VERSION: ${{ inputs.developmentVersion }}
@@ -63,6 +66,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Create release branch and run release:prepare
+        id: prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -84,18 +88,19 @@ jobs:
             exit 32
           fi
           echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           git switch -c "release/v$VERSION"
           args=(-B -ntp release:prepare "-DreleaseVersion=$VERSION" -DpushChanges=false)
           if [ -n "$DEV_VERSION" ]; then args+=("-DdevelopmentVersion=$DEV_VERSION"); fi
           mvn "${args[@]}"
 
       - name: Push release branch and tag
+        id: push_refs
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git push -u origin "release/v$RELEASE_VERSION"
-          git push origin "v$RELEASE_VERSION"
+          git push --atomic -u origin "refs/heads/release/v$RELEASE_VERSION" "refs/tags/v$RELEASE_VERSION"
 
       - name: release:perform (deploy to GitHub Packages)
         env:
@@ -104,8 +109,8 @@ jobs:
           set -vx
           mvn -B -ntp release:perform -DlocalCheckout=true
 
-      - name: Remove release branch and tag if the deploy failed
-        if: failure()
+      - name: Remove release branch and tag if publishing failed
+        if: failure() && steps.push_refs.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -118,27 +123,49 @@ jobs:
           git push origin --delete "release/v$RELEASE_VERSION" || echo "Branch release/v$RELEASE_VERSION not removed (may not exist)."
           git tag -d "v$RELEASE_VERSION" || true
 
-      - name: Merge release branch into develop via PR
+  deploy-ionos:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy-ionos.yml
+    with:
+      checkout_ref: refs/tags/v${{ needs.release.outputs.version }}
+    secrets:
+      IONOS_SSH_PRIVATE_KEY: ${{ secrets.IONOS_SSH_PRIVATE_KEY }}
+      IONOS_KNOWN_HOSTS: ${{ secrets.IONOS_KNOWN_HOSTS }}
+
+  merge-release:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      RELEASE_VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - name: Check out develop
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/develop
+          persist-credentials: false
+
+      - name: Open and merge the release PR
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch origin develop
-          if git merge-base --is-ancestor origin/develop HEAD; then
-            echo "develop is an ancestor of the release branch: a fast-forward is possible."
-          else
-            echo "develop has moved since the release branch was created: a merge commit is needed."
-          fi
-          gh pr create --base develop --head "release/v$RELEASE_VERSION" \
+          pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base develop --head "release/v$RELEASE_VERSION" \
             --title "Release v$RELEASE_VERSION" \
-            --body "Automated release v$RELEASE_VERSION. The tag v$RELEASE_VERSION is on the release commit and the zip is deployed to GitHub Packages."
-          # Mergeability is computed asynchronously; retry briefly right after creation.
-          for attempt in 1 2 3 4 5 6; do
-            if gh pr merge "release/v$RELEASE_VERSION" --merge --delete-branch; then
+            --body "Automated release v$RELEASE_VERSION. The tag v$RELEASE_VERSION is on the release commit and the zip is deployed to GitHub Packages.")
+          # Mergeability is computed asynchronously. Auto-merge lets CodeQL finish after this job exits.
+          for attempt in 1 2 3; do
+            if gh pr merge "$pr_url" --auto --squash --delete-branch; then
               exit 0
             fi
             echo "Merge not possible yet (attempt $attempt), waiting."
             sleep 10
           done
-          echo "::error::Could not merge the release PR; merge it by hand."
+          echo "::error::Could not enable merging for the release PR: $pr_url"
           exit 33
