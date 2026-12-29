@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const {matchesAdminToken} = require('./admin');
+const {serveLogs} = require('./logs');
 const {
     logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml,
     serveChapterImage, serveChapterImageGeneration, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage,
@@ -148,6 +150,15 @@ async function handleRequest(req, res, serverConfig) {
     const parsed = new URL(req.url, 'http://localhost');
     const pathname = parsed.pathname || '/';
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (pathname === '/logs' || pathname === '/logs/') {
+        try {
+            sendResponse(res, await serveLogs(req, pathname, serverConfig.adminToken));
+        } catch (error) {
+            logError('Could not read the server log', error);
+            sendResponse(res, {statusCode: 500, headers: {'Cache-Control': 'no-store'}, body: 'Could not read the server log.'});
+        }
+        return;
+    }
     if (pathname === '/weaver' || pathname.startsWith('/weaver/')) {
         await serveWeaver(method, parsed, res);
         return;
@@ -208,15 +219,28 @@ async function handleRequest(req, res, serverConfig) {
 
     const isStoryExport = parts.length === 3 && parts[2] === 'export.json';
     const transferMethod = isStoryExport ? 'GET' : parts.length === 2 ? 'POST' : null;
+    const transferToken = isStoryExport ? serverConfig.importToken : serverConfig.adminToken;
     // The browser SPA uses an explicit token for cross-origin transfers.
-    if (transferMethod && serverConfig.importToken && (method === transferMethod || method === 'OPTIONS')) {
+    if (transferMethod && transferToken && (method === transferMethod || method === 'OPTIONS')) {
         res.setHeader('Access-Control-Allow-Origin', '*');
         if (method === 'OPTIONS') {
             res.setHeader('Access-Control-Allow-Methods', transferMethod);
-            res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Story-Import-Token');
+            res.setHeader('Access-Control-Allow-Headers', isStoryExport ? 'X-Story-Import-Token' : 'Content-Type, X-Story-Admin-Token');
             res.statusCode = 204;
             res.end();
             return;
+        }
+    }
+
+    // Explicit story writes use a header rather than browser-managed log viewer credentials.
+    // Lazy generation and status polling use GET and HEAD and remain public.
+    if (method === 'POST') {
+        const headers = {'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8'};
+        if (!serverConfig.adminToken) {
+            return sendResponse(res, {statusCode: 403, headers, body: 'Admin actions are disabled on this server.'});
+        }
+        if (!matchesAdminToken(req.headers['x-story-admin-token'], serverConfig.adminToken)) {
+            return sendResponse(res, {statusCode: 401, headers, body: 'A valid admin token is required.'});
         }
     }
 
@@ -228,15 +252,6 @@ async function handleRequest(req, res, serverConfig) {
             return sendResponse(res, await exportStoryForSpa(slug, serverConfig));
         }
         if (method === 'POST' && parts.length === 2) {
-            if (serverConfig.importToken) {
-                const token = req.headers['x-story-import-token'];
-                if (token !== serverConfig.importToken) {
-                    res.statusCode = 401;
-                    res.setHeader('Content-Type', 'text/plain');
-                    res.end('Unauthorized');
-                    return;
-                }
-            }
             const bodyBuf = await readRequestBody(req, 10 * 1024 * 1024);
             let payload = null;
             try {

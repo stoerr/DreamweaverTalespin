@@ -1458,7 +1458,7 @@ function renderChapterImage(slug, index, version, thumbnail = false) {
 }
 
 const CHAPTER_IMAGE_SCRIPT = `
-    function loadChapterImages() {
+    function loadChapterImages(openAdminDialog) {
         const images = [...document.querySelectorAll('img[data-chapter-image]')];
         if (!images.length) return;
         const button = document.getElementById('generate-chapter-images');
@@ -1498,13 +1498,18 @@ const CHAPTER_IMAGE_SCRIPT = `
             if (button) button.disabled = false;
         }
 
-        if (button) button.addEventListener('click', async () => {
+        async function generateChapterImages(token) {
             button.disabled = true;
             status.textContent = progress;
             const previousVersions = images.map(image => image.dataset.version);
             try {
-                const response = await fetch(endpoint, {method: 'POST', headers: {'X-Story-Action': 'generate-chapter-images'}});
-                if (response.status === 409) {
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: {'X-Story-Action': 'generate-chapter-images', 'X-Story-Admin-Token': token},
+                    credentials: 'omit',
+                    redirect: 'error'
+                });
+                if ([401, 403, 409].includes(response.status)) {
                     status.textContent = await response.text();
                     button.disabled = false;
                     return;
@@ -1515,7 +1520,10 @@ const CHAPTER_IMAGE_SCRIPT = `
                 status.textContent = 'Could not start chapter image generation.';
                 button.disabled = false;
             }
-        });
+        }
+        if (button && openAdminDialog) {
+            button.addEventListener('click', () => openAdminDialog(button.textContent, null, generateChapterImages));
+        }
         poll();
     }
 `;
@@ -1558,7 +1566,9 @@ const STORY_DETAIL_CSS = `
     .chapter-title,.character-name{font:500 1.45rem/1.2 Georgia,serif;margin:0 0 .55rem}
     .chapter-summary{color:var(--soft-ink);margin:0 0 .75rem;max-width:58ch}
     .character-list{display:grid;gap:1rem}
-    .character-card{display:grid;grid-template-columns:min(9rem,29%) minmax(0,1fr);align-items:start;gap:.9rem;padding:1rem}
+    .character-card{display:flex;flex-direction:column;align-items:flex-start;gap:clamp(.9rem,2.5vw,1.5rem);padding:clamp(.75rem,2vw,1.1rem)}
+    .character-card .character-sheet{width:min(24rem,100%);flex-shrink:0}
+    .character-copy{flex:1;min-width:0;max-width:65ch}
     .character-card p{line-height:1.5;margin:0 0 .65rem}
     .character-card [data-image-status]{margin:.35rem 0 0}
     .artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;background:transparent}.artwork-zoom img{display:block;width:100%;height:auto}
@@ -1568,8 +1578,8 @@ const STORY_DETAIL_CSS = `
     @media(min-width:48rem){
         .story-hero.with-cover{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);grid-template-areas:'heading cover' 'synopsis cover' 'actions cover';column-gap:2rem}
         .chapter-card{flex-direction:row}.chapter-image-thumbnail{width:min(43%,24rem);flex-shrink:0}
+        .character-card{flex-direction:row}.character-card .character-sheet{width:min(43%,24rem)}
     }
-    @media(min-width:66rem){.character-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 `;
 
 function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce) {
@@ -1618,9 +1628,9 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         const source = previewVersion ? ' src="' + previewUrl + '?v=' + previewVersion + '"' : '';
         return '<article class="character-card" data-image-generation="' + sheetUrl + '/generation"' +
             ' data-image-path="' + sheetUrl + '" data-image-kind="character sheet" data-action="regenerate-character-sheet">' +
-            '<div><button class="artwork-zoom character-sheet rounded" type="button" aria-label="Enlarge character sheet for ' + name + '"' +
-            (previewVersion ? '' : ' hidden') + '><img' + source + ' alt="Character sheet for ' + name + '"></button></div>' +
-            '<div><h3 class="character-name">' + name + '</h3>' +
+            '<button class="artwork-zoom character-sheet" type="button" aria-label="Enlarge character sheet for ' + name + '"' +
+            (previewVersion ? '' : ' hidden') + '><img' + source + ' alt="Character sheet for ' + name + '"></button>' +
+            '<div class="character-copy"><h3 class="character-name">' + name + '</h3>' +
             (character.description ? '<p>' + xmlEscape(character.description) + '</p>' : '') +
             '<button class="btn story-secondary btn-sm" type="button" disabled data-regenerate-image data-version="' +
             (character.version || '') + '" aria-label="Regenerate character sheet for ' + name + '">Regenerate character sheet</button>' +
@@ -1654,11 +1664,15 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
     const chapterControls = chapterImages.length ? '<button id="generate-chapter-images" class="btn story-secondary btn-sm" type="button" disabled>' +
         (chapterImages.every(Boolean) ? 'Regenerate chapter images' : 'Generate chapter images') + '</button>' : '';
     const promptDialog = hasOutline ? '<dialog id="image-prompt-dialog" class="rounded shadow p-3" aria-labelledby="image-prompt-title">' +
+        '<form method="dialog">' +
         '<h2 id="image-prompt-title" class="h5"></h2>' +
+        '<label for="image-admin-token" class="form-label">Admin token</label>' +
+        '<input id="image-admin-token" class="form-control mb-3" type="password" required autocomplete="off" autofocus>' +
+        '<div data-optional-prompt>' +
         '<label for="image-prompt" class="form-label">Additional prompt (optional)</label>' +
-        '<textarea id="image-prompt" class="form-control" rows="3" maxlength="' + MAX_IMAGE_CHANGES + '" autofocus></textarea>' +
+        '<textarea id="image-prompt" class="form-control" rows="3" maxlength="' + MAX_IMAGE_CHANGES + '"></textarea></div>' +
         '<div class="d-flex justify-content-end gap-2 mt-3"><button class="btn btn-outline-secondary" type="button" data-cancel>Cancel</button>' +
-        '<button class="btn btn-primary" type="button" data-confirm>Generate</button></div></dialog>' : '';
+        '<button class="btn btn-primary" type="submit">Generate</button></div></form></dialog>' : '';
 
     var socialMeta = '';
     if (hasCover) {
@@ -1726,13 +1740,30 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         'if(btn){btn.addEventListener("click",function(){poll();});}' +
         `const promptDialog = document.getElementById('image-prompt-dialog');
         const promptInput = promptDialog?.querySelector('textarea');
+        const adminInput = promptDialog?.querySelector('input[type="password"]');
         let confirmPrompt;
+        function openAdminDialog(title, draft, submit) {
+            promptDialog.querySelector('h2').textContent = title;
+            promptDialog.querySelector('[data-optional-prompt]').hidden = draft === null;
+            promptInput.value = draft ?? '';
+            adminInput.value = '';
+            confirmPrompt = submit;
+            promptDialog.showModal();
+        }
         if (promptDialog) {
             promptDialog.querySelector('[data-cancel]').addEventListener('click', () => promptDialog.close());
-            promptDialog.querySelector('[data-confirm]').addEventListener('click', () => {
+            promptDialog.addEventListener('close', () => { adminInput.value = ''; });
+            promptDialog.querySelector('form').addEventListener('submit', event => {
+                event.preventDefault();
+                const token = adminInput.value.trim();
+                if (!token) {
+                    adminInput.value = '';
+                    adminInput.reportValidity();
+                    return;
+                }
                 const changes = promptInput.value;
                 promptDialog.close();
-                confirmPrompt(changes);
+                confirmPrompt(token, changes);
             });
         }
         document.querySelectorAll('[data-image-generation]').forEach(container => {
@@ -1777,20 +1808,27 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 regenerate.disabled = false;
             }
 
-            async function requestImage(changes) {
+            async function requestImage(token, changes) {
                 draft = changes;
                 regenerate.disabled = true;
                 status.textContent = 'Generating ' + imageKind + '…';
                 try {
                     const options = {
                         method: 'POST',
-                        headers: {'X-Story-Action': action}
+                        headers: {'X-Story-Action': action, 'X-Story-Admin-Token': token},
+                        credentials: 'omit',
+                        redirect: 'error'
                     };
                     if (changes.trim()) {
                         options.headers['Content-Type'] = 'application/json';
                         options.body = JSON.stringify({changes: changes.trim()});
                     }
                     const response = await fetch(imageGeneration, options);
+                    if ([401, 403].includes(response.status)) {
+                        status.textContent = await response.text();
+                        regenerate.disabled = false;
+                        return;
+                    }
                     if (response.status === 409) {
                         status.textContent = 'The ' + imageKind + ' is already being generated. Your prompt is saved for a retry.';
                         regenerate.disabled = false;
@@ -1805,10 +1843,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 }
             }
             regenerate.addEventListener('click', () => {
-                promptDialog.querySelector('h2').textContent = regenerate.getAttribute('aria-label') || regenerate.textContent;
-                promptInput.value = draft;
-                confirmPrompt = requestImage;
-                promptDialog.showModal();
+                openAdminDialog(regenerate.getAttribute('aria-label') || regenerate.textContent, draft, requestImage);
             });
             pollImage(displayedVersion);
         });
@@ -1825,7 +1860,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 });
             });
         }` + CHAPTER_IMAGE_SCRIPT +
-        'loadChapterImages();' +
+        'loadChapterImages(openAdminDialog);' +
         '})();' +
         '</script>' +
         '</body></html>';

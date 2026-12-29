@@ -11,8 +11,7 @@ const EMPTY_STORY_PROMPT_OPTION = '__empty_story_prompt__';
 const OPENAI_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaivoice';
 const BROWSER_VOICE_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.browservoice';
 const BROWSER_TTS_MODEL = 'browser-voice';
-const DEFAULT_REALTIME_MODEL = 'gpt-realtime-2.1-mini';
-const REALTIME_MODELS = [DEFAULT_REALTIME_MODEL, 'gpt-realtime-2.1'];
+const REALTIME_MODELS = ['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'];
 const DEFAULT_REALTIME_VOICE = 'marin';
 const OPENAI_INSTRUCTIONS_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaiinstructions';
 const OPENAI_TTS_MODEL_STORAGE = 'net.stoerr.aiexperiments.DreamweaverTalespin.openaimodel';
@@ -606,7 +605,7 @@ function refreshModelLists(apiKey = getApiKey()) {
 }
 
 function normalizePlaybackModel(model) {
-    return model === BROWSER_TTS_MODEL || REALTIME_MODELS.includes(model) ? model : DEFAULT_REALTIME_MODEL;
+    return REALTIME_MODELS.includes(model) ? model : BROWSER_TTS_MODEL;
 }
 
 function restoreModelSelection(select, storageKey) {
@@ -2377,12 +2376,14 @@ const transferStatus = document.getElementById('story-transfer-status');
 const transferLink = document.getElementById('story-transfer-link');
 let transferInProgress = false;
 let transferMode = 'upload';
+let savedTransferKey = '';
 
 function persistTransferSettings() {
+    if (transferMode === 'load') savedTransferKey = transferKey.value;
     try {
         localStorage.setItem(STORY_SERVER_STORAGE, JSON.stringify({
             url: transferURL.value.trim(),
-            key: transferKey.value,
+            key: savedTransferKey,
             id: transferId.value.trim()
         }));
     } catch (error) {
@@ -2399,7 +2400,8 @@ function openTransferDialog(mode) {
     } catch (error) { /* allow entering fresh settings */ }
     // When the SPA is served by the story server, default to the same origin.
     transferURL.value = saved.url || (window.location.pathname.startsWith('/weaver/') ? window.location.origin : '');
-    transferKey.value = saved.key || '';
+    savedTransferKey = saved.key || '';
+    transferKey.value = loading ? savedTransferKey : '';
     transferKey.required = !loading;
     transferId.value = saved.id || (storyTitle || '').normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -2407,7 +2409,10 @@ function openTransferDialog(mode) {
     transferLink.hidden = true;
     transferLink.removeAttribute('href');
     document.getElementById('story-transfer-title').textContent = loading ? 'Load from Server' : 'Transfer to Server';
-    transferKey.labels[0].textContent = loading ? 'Server key (if configured)' : 'Import key';
+    transferKey.labels[0].textContent = loading ? 'Server key (if configured)' : 'Admin token';
+    document.getElementById('story-transfer-storage-help').textContent = loading
+        ? 'The URL, story ID, and server key are saved in this browser.'
+        : 'The URL and story ID are saved in this browser.';
     const help = document.getElementById('story-transfer-help');
     if (help) {
         help.textContent = loading ? 'Loading replaces the current story in the editor.'
@@ -2423,6 +2428,7 @@ for (const input of [transferURL, transferKey, transferId]) {
     input.addEventListener('input', persistTransferSettings);
 }
 transferClose.addEventListener('click', () => transferDialog.close());
+transferDialog.addEventListener('close', () => { transferKey.value = ''; });
 transferDialog.addEventListener('cancel', event => {
     if (transferInProgress) event.preventDefault();
 });
@@ -2442,7 +2448,7 @@ transferForm.addEventListener('submit', async event => {
             throw new Error('Enter an HTTP(S) server base URL without credentials, query or fragment.');
         }
         if (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) {
-            throw new Error('Use HTTPS for the server to protect the import key and story data.');
+            throw new Error('Use HTTPS for the server to protect the credentials and story data.');
         }
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
             throw new Error('Use letters, numbers, hyphens and underscores for the story ID.');
@@ -2473,7 +2479,7 @@ transferForm.addEventListener('submit', async event => {
     });
     try {
         const headers = {};
-        if (transferKey.value) headers['X-Story-Import-Token'] = transferKey.value;
+        if (transferKey.value) headers[loading ? 'X-Story-Import-Token' : 'X-Story-Admin-Token'] = transferKey.value;
         const options = {
             method: loading ? 'GET' : 'POST',
             headers,
@@ -2492,7 +2498,8 @@ transferForm.addEventListener('submit', async event => {
         ]);
         if (!response.ok) {
             let message = (loading ? 'Load' : 'Upload') + ' failed (HTTP ' + response.status + ').';
-            if (response.status === 401) message = 'The server rejected the key.';
+            if (response.status === 401) message = loading ? 'The server rejected the key.' : 'The server rejected the admin token.';
+            if (!loading && response.status === 403) message = 'Uploads are disabled on this server.';
             if (loading && response.status === 404) message = 'Story not found. Check the story ID and server URL.';
             if (!loading && response.status === 409) message = 'A story with this ID already exists. Choose a different ID.';
             transferStatus.textContent = message;
@@ -2510,6 +2517,7 @@ transferForm.addEventListener('submit', async event => {
             transferDialog.close();
             return;
         }
+        transferKey.value = '';
         transferStatus.textContent = '✓ Story uploaded successfully.';
         transferLink.href = endpoint + '/index.html';
         transferLink.hidden = false;
