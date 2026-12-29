@@ -186,7 +186,7 @@ Responses:
 
 3. Lazy generation and storage
 
-• `imageQuality` and `imageSize` in `server.conf` default to `low` and `1008x672`. A story's `config.json` can override them for all newly generated JPEG artwork. If the image API requires a different resolution, FFmpeg produces the exact configured dimensions before the server publishes the file.
+• `imageQuality` and `imageSize` in `server.conf` default to `low` and `1280x720` (the smallest exact 16:9 resolution permitted by GPT Image 2: both edges divisible by 16 and at least 655,360 pixels). A story's `config.json` can override them for all newly generated JPEG artwork. If the image API requires a different resolution, FFmpeg produces the exact configured dimensions before the server publishes the file.
 • Per-process promises share in-flight work by story, resource and chapter. Concurrent readers await the same result or error. Failed work can be retried by a subsequent request.
 • OpenAI and external commands have five-minute deadlines. An HTTP client waiting for generation receives 504 after fifteen minutes. Shared generation may finish in the background. Closing a download closes its file stream.
 • Generate missing chapters in sequence, using prior chapter bodies for context. Normalize repeated leading title headings and descriptions on import, generation and read. Leave existing Markdown on disk untouched.

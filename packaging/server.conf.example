@@ -18,7 +18,8 @@ voice=alloy
 # Cover, chapter illustrations, and character sheets
 imageModel=gpt-image-2.5-flare
 imageQuality=low
-imageSize=1008x672
+# Smallest supported exact 16:9 size for GPT Image 2.
+imageSize=1280x720
 
 # Required for story uploads, manual image generation and /logs.
 # Leave empty to disable admin actions. Use a random token and HTTPS for remote access.
