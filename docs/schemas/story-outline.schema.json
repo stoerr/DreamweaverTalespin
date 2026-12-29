@@ -15,6 +15,10 @@
       "type": "string",
       "description": "A short description of the book, in two or three sentences."
     },
+    "storyDetails": {
+      "type": "string",
+      "description": "Write four to six substantial paragraphs distinct from the short description. Develop the setting, central conflict and stakes, major turning points, subplots, and character arcs, and explain how the ending resolves them."
+    },
     "characters": {
       "type": "array",
       "description": "The main characters in the story.",
@@ -29,11 +33,16 @@
           "description": {
             "type": "string",
             "description": "One paragraph describing the character's main traits."
+          },
+          "characterDetails": {
+            "type": "string",
+            "description": "A detailed profile covering the character's background, personality, motivations, relationships, and development."
           }
         },
         "required": [
           "name",
-          "description"
+          "description",
+          "characterDetails"
         ],
         "additionalProperties": false
       }
@@ -71,6 +80,7 @@
     "title",
     "subtitle",
     "description",
+    "storyDetails",
     "characters",
     "chapters"
   ],

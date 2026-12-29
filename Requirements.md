@@ -27,7 +27,7 @@ background.
 - The voices should be sorted by quality (highest quality first).
 - The last story prompt should be stored in local storage and restored on reload - key '
   net.stoerr.aiexperiments.DreamweaverTalespin.storyprompt'. Similarily, store the last voice selection.
-- Setting the focus in a text area should enlarge that area to 10 lines, and reduce it again on blur.
+- Setting the focus in a text area should enlarge that area to 10 lines. After it loses focus, wait 500 ms before shrinking it, and cancel the shrink if focus returns.
 - During reading aloud, the position is often stored in local storage, so that reloading the page continues reading at
   the same chapter and the saved paragraph. Continue starts that paragraph again after stopping, reloading or a playback
   error. While paused, Continue restarts the currently highlighted paragraph; Resume continues the existing audio at
@@ -60,6 +60,14 @@ background.
 ```json
 {
   "title": "the book title",
+  "storyDetails": "four to six substantial paragraphs on the setting, stakes, turning points, subplots, character arcs, and ending",
+  "characters": [
+    {
+      "name": "the character's name",
+      "description": "a short description of the character's main traits",
+      "characterDetails": "a detailed profile of their background, motivations, relationships, and development"
+    }
+  ],
   "chapters": [
     {
       "chaptertitle": "title of the chapter",

@@ -131,7 +131,8 @@ let outline = []; // {title, description, details, chapterText (optional)}
 let storyTitle = null; // Book title from outline generation
 let storySubtitle = null; // Book subtitle from outline generation
 let storyDescription = null; // Book description from outline generation
-let storyCharacters = null; // Main characters from outline generation (array of {name, description})
+let storyDetails = null;
+let storyCharacters = null; // Main characters with names, descriptions, and optional characterDetails
 let selectedIndex = null;
 let isGenerating = false;
 let generatingChapterIndex = null; // Track which chapter is being generated
@@ -250,6 +251,7 @@ function saveStoryState() {
             storyTitle: storyTitle,
             storySubtitle: storySubtitle,
             storyDescription: storyDescription,
+            storyDetails: storyDetails,
             storyCharacters: storyCharacters,
             selectedIndex: selectedIndex,
             timestamp: Date.now()
@@ -262,6 +264,42 @@ function saveStoryState() {
     }
 }
 
+function isStoryState(value) {
+    return value && typeof value === 'object' && !Array.isArray(value) &&
+        (Array.isArray(value.outline) || Array.isArray(value.storyCharacters) ||
+            [value.storyTitle, value.storySubtitle, value.storyDescription, value.storyDetails]
+                .some(field => typeof field === 'string'));
+}
+
+function restoreStoryFields(state, {normalizeText = false} = {}) {
+    const text = value => typeof value === 'string' ? value : '';
+    outline = Array.isArray(state.outline) ? state.outline.map((chapter, index) => {
+        const savedTitle = text(chapter?.title);
+        const title = savedTitle.trim() ? savedTitle : `Chapter ${index + 1}`;
+        const description = text(chapter?.description);
+        const chapterText = text(chapter?.chapterText);
+        return {
+            ...(chapter && typeof chapter === 'object' && !Array.isArray(chapter) ? chapter : {}),
+            title,
+            description,
+            details: text(chapter?.details),
+            chapterText: (chapterText && normalizeText && typeof normalizeChapterBody === 'function'
+                ? normalizeChapterBody(chapterText, title, description) : chapterText) || null
+        };
+    }) : [];
+    storyTitle = text(state.storyTitle) || null;
+    storySubtitle = text(state.storySubtitle) || null;
+    storyDescription = text(state.storyDescription) || null;
+    storyDetails = text(state.storyDetails) || null;
+    storyCharacters = Array.isArray(state.storyCharacters) ? state.storyCharacters.map(character => ({
+        ...(character && typeof character === 'object' && !Array.isArray(character) ? character : {}),
+        name: text(character?.name),
+        description: text(character?.description),
+        characterDetails: text(character?.characterDetails)
+    })).filter(character => character.name || character.description || character.characterDetails) : null;
+    selectedIndex = Number.isInteger(state.selectedIndex) && outline[state.selectedIndex] ? state.selectedIndex : null;
+}
+
 // Load story state from localStorage
 function loadStoryState() {
     try {
@@ -269,13 +307,8 @@ function loadStoryState() {
         if (!stored) return false;
 
         const state = JSON.parse(stored);
-        outline = state.outline || [];
-        storyTitle = state.storyTitle || null;
-        storySubtitle = state.storySubtitle || null;
-        storyDescription = state.storyDescription || null;
-        storyCharacters = state.storyCharacters || null;
-        selectedIndex = Number.isInteger(state.selectedIndex) && outline[state.selectedIndex]
-            ? state.selectedIndex : null;
+        if (!isStoryState(state)) return false;
+        restoreStoryFields(state);
 
         renderOutline();
         // An explicit URL chapter takes precedence over the stored selection.
@@ -358,11 +391,10 @@ function loadReadingPosition() {
             // Try to parse as new format (object with chapter and char)
             try {
                 const position = JSON.parse(stored);
-                if (typeof position === 'object' && position !== null &&
-                    typeof position.chapter === 'number' && position.chapter >= 0) {
+                if (Number.isInteger(position?.chapter) && position.chapter >= 0) {
                     return {
                         chapter: position.chapter,
-                        char: position.char || 0
+                        char: Number.isInteger(position.char) && position.char >= 0 ? position.char : 0
                     };
                 }
             } catch (e) {
@@ -472,6 +504,7 @@ function resetStory() {
     storyTitle = null;
     storySubtitle = null;
     storyDescription = null;
+    storyDetails = null;
     storyCharacters = null;
     selectedIndex = null;
     updateChapterAnchor(null, 'replace');
@@ -506,10 +539,10 @@ function updatePlayButtonState() {
         ? (session.phase === 'buffering' ? 'Buffering…' : 'Playing…') : 'Play';
     pauseBtn.disabled = !session;
     pauseBtn.textContent = session?.paused ? 'Resume' : 'Pause';
-    pauseBtn.title = session?.paused ? 'Resume at the exact paused audio position' : 'Pause playback without losing the audio position';
+    window.detailTooltips?.set?.(pauseBtn, session?.paused ? 'Resume at the exact paused audio position' : 'Pause playback without losing the audio position');
     const saved = !session && loadReadingPosition();
     continueBtn.disabled = session ? !session.paused || !outline[session.chapterIdx] : !saved || !outline[saved.chapter];
-    continueBtn.title = session?.paused ? 'Restart the current paragraph and continue playing' : 'Continue from the last saved paragraph';
+    window.detailTooltips?.set?.(continueBtn, session?.paused ? 'Restart the current paragraph and continue playing' : 'Continue from the last saved paragraph');
     stopBtn.disabled = !session;
     updateParagraphNavigationState();
 }
@@ -811,28 +844,28 @@ function setupSectionNavigation() {
         const storyStorageButton = document.createElement('button');
         storyStorageButton.type = 'button';
         storyStorageButton.textContent = '💾';
-        storyStorageButton.title = 'Saved stories';
+        window.detailTooltips?.set?.(storyStorageButton, 'Saved stories');
         storyStorageButton.setAttribute('aria-label', 'Saved stories');
         storyStorageButton.addEventListener('click', openStoryStorageDialog);
 
         const creationModeButton = document.createElement('button');
         creationModeButton.type = 'button';
         creationModeButton.textContent = 'C';
-        creationModeButton.title = 'Creation mode';
+        window.detailTooltips?.set?.(creationModeButton, 'Creation mode');
         creationModeButton.setAttribute('aria-label', 'Creation mode');
         creationModeButton.addEventListener('click', () => applySectionMode('creation'));
 
         const playbackModeButton = document.createElement('button');
         playbackModeButton.type = 'button';
         playbackModeButton.textContent = 'P';
-        playbackModeButton.title = 'Playback mode';
+        window.detailTooltips?.set?.(playbackModeButton, 'Playback mode');
         playbackModeButton.setAttribute('aria-label', 'Playback mode');
         playbackModeButton.addEventListener('click', () => applySectionMode('playback'));
 
         const readingModeButton = document.createElement('button');
         readingModeButton.type = 'button';
         readingModeButton.textContent = 'R';
-        readingModeButton.title = 'Reading mode';
+        window.detailTooltips?.set?.(readingModeButton, 'Reading mode');
         readingModeButton.setAttribute('aria-label', 'Reading mode');
         readingModeButton.addEventListener('click', () => applySectionMode('reading'));
 
@@ -870,7 +903,7 @@ function setupSectionNavigation() {
                     ? 'Scroll to ' + control.target.heading.textContent.trim()
                     : control.direction < 0 ? 'No section above' : 'No section below';
                 control.button.disabled = !control.target;
-                control.button.title = label;
+                window.detailTooltips?.set?.(control.button, label);
                 control.button.setAttribute('aria-label', label);
             }
         }
@@ -1094,7 +1127,7 @@ function setSectionCollapsed(bar, collapsed) {
     toggle.textContent = collapsed ? '+' : '−';
     toggle.setAttribute('aria-expanded', String(!collapsed));
     const label = (collapsed ? 'Expand ' : 'Collapse ') + bar.querySelector('.card-title').textContent.trim();
-    toggle.title = label;
+    window.detailTooltips?.set?.(toggle, label);
     toggle.setAttribute('aria-label', label);
 
     // Updates made while a container was hidden cannot scroll or measure it.
@@ -1118,28 +1151,25 @@ function scrollToSection(target) {
     });
 }
 
-// Expand a textarea to 10 rows on focus and restore original rows on blur
-// (textareas with data-no-autoresize, like the chat input, are handled separately)
+function setupTextareaResize(area, focusedRows, shrink) {
+    let shrinkTimer;
+    area.addEventListener('focus', () => {
+        clearTimeout(shrinkTimer);
+        area.rows = focusedRows;
+    });
+    area.addEventListener('blur', () => {
+        clearTimeout(shrinkTimer);
+        shrinkTimer = setTimeout(() => {
+            if (area.isConnected && document.activeElement !== area) shrink(area);
+        }, 500);
+    });
+}
+
+// Chat textareas use their own focused height and shrink to fit their text.
 function setupTextareaAutoResize() {
-    const areas = Array.from(document.querySelectorAll('textarea:not([data-no-autoresize])'));
-    areas.forEach(area => {
-        // store original rows (as number)
-        const orig = parseInt(area.getAttribute('rows') || area.rows || 3, 10) || 3;
-        area.dataset.origRows = String(orig);
-
-        area.addEventListener('focus', () => {
-            try {
-                area.rows = 10;
-            } catch (e) {
-            }
-        });
-
-        area.addEventListener('blur', () => {
-            try {
-                area.rows = parseInt(area.dataset.origRows || String(orig), 10);
-            } catch (e) {
-            }
-        });
+    document.querySelectorAll('textarea:not([data-no-autoresize])').forEach(area => {
+        const originalRows = area.rows;
+        setupTextareaResize(area, 10, input => { input.rows = originalRows; });
     });
 }
 
@@ -1162,6 +1192,7 @@ function buildOutlineToolOutput(includeChapterTexts = false) {
         title: storyTitle || null,
         subtitle: storySubtitle || null,
         description: storyDescription || null,
+        storyDetails: storyDetails || null,
         characters: storyCharacters || null,
         chapters: outline.map(ch => ({
             chaptertitle: ch.title,
@@ -1191,9 +1222,8 @@ function appendChatMessage(role, text, {pending = false} = {}) {
         area.rows = 1;
         area.value = text;
         area.dataset.noAutoresize = '';
-        area.title = 'Edit your question and press Enter to resubmit it (discards the answers after it)';
-        area.addEventListener('focus', () => { area.rows = 5; });
-        area.addEventListener('blur', () => fitChatInputToText(area));
+        area.dataset.bsTitle = 'Edit your question and press Enter to resubmit it (discards the answers after it)';
+        setupTextareaResize(area, 5, fitChatInputToText);
         area.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
@@ -1219,7 +1249,10 @@ function appendChatMessage(role, text, {pending = false} = {}) {
     }
 
     log.appendChild(msg);
-    if (role === 'user') fitChatInputToText(entry.textEl);
+    if (role === 'user') {
+        fitChatInputToText(entry.textEl);
+        window.detailTooltips?.init(entry.textEl);
+    }
     log.scrollTop = log.scrollHeight;
     return entry;
 }
@@ -1259,7 +1292,9 @@ function abortChatRequest() {
 // A story change must also discard chat messages and invalidate outstanding tool calls.
 function resetStoryChat() {
     cancelChatRequest();
-    document.getElementById('chat-log')?.replaceChildren();
+    const log = document.getElementById('chat-log');
+    window.detailTooltips?.dispose(log);
+    log?.replaceChildren();
     const input = document.getElementById('chat-input');
     if (input) {
         input.value = '';
@@ -1304,13 +1339,13 @@ function resolveChatElementPath(path, includeChapterTexts) {
             case 'title': return {set: v => { storyTitle = v; }};
             case 'subtitle': return {set: v => { storySubtitle = v; }};
             case 'description': return {set: v => { storyDescription = v; }};
+            case 'storyDetails': return {set: v => { storyDetails = v; }};
             default: return null;
         }
     }
     if (tokens.length === 3 && tokens[0] === 'characters' && typeof tokens[1] === 'number') {
-        // Only name and description of an existing character; the list itself is not replaced
         const item = storyCharacters?.[tokens[1]];
-        if (!item || (tokens[2] !== 'name' && tokens[2] !== 'description')) return null;
+        if (!item || !['name', 'description', 'characterDetails'].includes(tokens[2])) return null;
         return {set: v => { item[tokens[2]] = v; }};
     }
     if (tokens.length === 3 && tokens[0] === 'chapters' && typeof tokens[1] === 'number') {
@@ -1366,15 +1401,20 @@ function handleChatToolCall(name, argsJson, includeChapterTexts) {
 function setupChat() {
     const form = document.getElementById('chat-form');
     const input = document.getElementById('chat-input');
+    const submitBtn = document.getElementById('chat-submit');
     const abortBtn = document.getElementById('chat-abort');
     if (!form || !input) return;
     updateChatControls();
 
-    input.addEventListener('focus', () => {
-        input.rows = 5;
-    });
-    input.addEventListener('blur', () => fitChatInputToText(input));
+    setupTextareaResize(input, 5, fitChatInputToText);
     fitChatInputToText(input);
+
+    // Keep the focused textarea expanded until the button's click submits the form.
+    submitBtn?.addEventListener('pointerdown', event => {
+        if (event.isPrimary && event.button === 0 && document.activeElement === input) {
+            event.preventDefault();
+        }
+    });
 
     // Enter submits, Shift+Enter inserts a newline
     input.addEventListener('keydown', (e) => {
@@ -1389,7 +1429,8 @@ function setupChat() {
     document.getElementById('chat-clear')?.addEventListener('click', () => {
         if (activeChatRequest) return;
         const log = document.getElementById('chat-log');
-        if (log) log.innerHTML = '';
+        window.detailTooltips?.dispose(log);
+        log?.replaceChildren();
         logActivity('💬 Chat cleared');
     });
 
@@ -1421,7 +1462,11 @@ async function sendChat(message, existingEntry) {
 
     let userEntry = existingEntry;
     if (userEntry) {
-        while (userEntry.msg.nextSibling) userEntry.msg.nextSibling.remove();
+        while (userEntry.msg.nextElementSibling) {
+            const followingMessage = userEntry.msg.nextElementSibling;
+            window.detailTooltips?.dispose(followingMessage);
+            followingMessage.remove();
+        }
     } else {
         userEntry = appendChatMessage('user', message);
         if (input) {
@@ -1736,6 +1781,7 @@ async function performGenerateOutline(foreground, revision, forPlayback, signal)
         storyTitle = result.title;
         storySubtitle = result.subtitle;
         storyDescription = result.description;
+        storyDetails = result.storyDetails;
         storyCharacters = result.characters;
         outline = result.chapters;
         selectedIndex = null;
@@ -1861,10 +1907,12 @@ window.addEventListener('popstate', handleChapterLocationChange);
 window.addEventListener('hashchange', handleChapterLocationChange);
 
 function renderOutline() {
+    window.detailTooltips?.dispose(storySchemeContainer);
+    window.detailTooltips?.dispose(outlineList);
     if (storySchemeContainer) storySchemeContainer.innerHTML = '';
     outlineList.innerHTML = '';
 
-    const hasStoryScheme = storyTitle || storySubtitle || storyDescription ||
+    const hasStoryScheme = storyTitle || storySubtitle || storyDescription || storyDetails ||
         (storyCharacters && storyCharacters.length);
     if (storySchemeContainer && hasStoryScheme) {
         const metadataDiv = document.createElement('div');
@@ -1878,19 +1926,42 @@ function renderOutline() {
         if (storySubtitle) {
             metadataHtml += `<h6 class="mb-2 text-muted">${escapeHtml(storySubtitle)}</h6>`;
         }
+        metadataDiv.innerHTML = metadataHtml;
         if (storyDescription) {
-            metadataHtml += `<p class="mb-2">${escapeHtml(storyDescription)}</p>`;
+            const description = document.createElement('p');
+            description.className = 'mb-2';
+            description.textContent = storyDescription;
+            if (storyDetails) {
+                description.dataset.bsTitle = storyDetails;
+                description.tabIndex = 0;
+            }
+            metadataDiv.appendChild(description);
+        }
+        if (storyDetails) {
+            const details = document.createElement('details');
+            details.innerHTML = '<summary>Full story details</summary><div class="story-details-text"></div>';
+            details.lastElementChild.textContent = storyDetails;
+            metadataDiv.appendChild(details);
         }
         if (storyCharacters && storyCharacters.length) {
-            metadataHtml += `<div class="mt-2"><strong>Main Characters:</strong><ul class="mb-0 mt-1">`;
+            const charactersDiv = document.createElement('div');
+            charactersDiv.className = 'mt-2';
+            charactersDiv.innerHTML = '<strong>Main Characters:</strong><ul class="mb-0 mt-1"></ul>';
+            const list = charactersDiv.querySelector('ul');
             storyCharacters.forEach(char => {
-                metadataHtml += `<li><strong>${escapeHtml(char.name)}</strong>: ${escapeHtml(char.description)}</li>`;
+                const item = document.createElement('li');
+                item.innerHTML = `<strong>${escapeHtml(char.name)}</strong>: ${escapeHtml(char.description)}`;
+                if (char.characterDetails) {
+                    item.dataset.bsTitle = char.characterDetails;
+                    item.tabIndex = 0;
+                }
+                list.appendChild(item);
             });
-            metadataHtml += '</ul></div>';
+            metadataDiv.appendChild(charactersDiv);
         }
 
-        metadataDiv.innerHTML = metadataHtml;
         storySchemeContainer.appendChild(metadataDiv);
+        window.detailTooltips?.init(storySchemeContainer);
     } else if (storySchemeContainer) {
         storySchemeContainer.innerHTML =
             '<div class="list-group-item placeholder">Generate an outline to see the story scheme.</div>';
@@ -1910,11 +1981,11 @@ function renderOutline() {
         el.id = String(idx + 1); // Native one-based chapter anchor.
         el.className = 'list-group-item list-group-item-action';
         el.innerHTML = `<strong>${idx + 1}. ${escapeHtml(item.title)}</strong><div class="small text-muted">${escapeHtml(item.description)}</div>`;
-        // Chapter details as hover tooltip, falling back to the chapter title
-        el.title = item.details || `Select chapter ${idx + 1}: ${item.title}`;
+        if (item.details) el.dataset.bsTitle = item.details;
         el.addEventListener('click', () => navigateToChapter(idx));
         outlineList.appendChild(el);
     });
+    window.detailTooltips?.init(outlineList);
 }
 function selectOutlineIndex(idx, prefetch = true, historyMode = 'push') {
     if (!outline[idx]) return;
@@ -2109,6 +2180,7 @@ function generateChapter(idx, foreground = true, options = {}) {
                 title: storyTitle,
                 subtitle: storySubtitle,
                 description: storyDescription,
+                storyDetails,
                 characters: storyCharacters
             };
 
@@ -2562,16 +2634,7 @@ transferForm.addEventListener('submit', async event => {
 });
 
 function isServerStoryExport(payload) {
-    const state = payload?.storyState;
-    const settings = payload?.settings;
-    const optionalText = value => value == null || typeof value === 'string';
-    return payload?.version === 1 && state && Array.isArray(state.outline) &&
-        [state.storyTitle, state.storySubtitle, state.storyDescription].every(optionalText) &&
-        (state.storyCharacters == null || (Array.isArray(state.storyCharacters) && state.storyCharacters.every(character =>
-            character && optionalText(character.name) && optionalText(character.description)))) &&
-        state.outline.every(chapter => chapter && typeof chapter.title === 'string' && chapter.title.trim() &&
-            [chapter.description, chapter.details, chapter.chapterText].every(optionalText)) &&
-        (settings == null || (typeof settings === 'object' && !Array.isArray(settings)));
+    return payload?.version === 1 && isStoryState(payload.storyState);
 }
 
 function readSavedStories() {
@@ -2817,6 +2880,7 @@ function buildStoryExportPayload() {
             storyTitle,
             storySubtitle,
             storyDescription,
+            storyDetails,
             storyCharacters,
             selectedIndex
         },
@@ -2832,22 +2896,11 @@ function applyImportedStoryData(payload, {prefetch = true, reportMissingSettings
     const missingSettings = applyImportedSettings(payload.settings);
 
     const importedStory = payload.storyState;
-    if (importedStory && Array.isArray(importedStory.outline)) {
+    if (isStoryState(importedStory)) {
         const linkedIndex = outline.length ? null : chapterIndexFromAnchor();
         invalidateStoryPlayback();
         resetChapterAudioDownload();
-        outline = importedStory.outline.map(ch => ch.chapterText ? {
-            ...ch, chapterText: normalizeChapterBody(ch.chapterText, ch.title, ch.description)
-        } : ch);
-        storyTitle = importedStory.storyTitle || null;
-        storySubtitle = importedStory.storySubtitle || null;
-        storyDescription = importedStory.storyDescription || null;
-        storyCharacters = importedStory.storyCharacters || null;
-        selectedIndex = typeof importedStory.selectedIndex === 'number' ? importedStory.selectedIndex : null;
-
-        if (selectedIndex !== null && !outline[selectedIndex]) {
-            selectedIndex = null;
-        }
+        restoreStoryFields(importedStory, {normalizeText: true});
 
         renderOutline();
         const initialIndex = outline[linkedIndex] ? linkedIndex : selectedIndex;
@@ -2863,12 +2916,13 @@ function applyImportedStoryData(payload, {prefetch = true, reportMissingSettings
         }
         saveStoryState();
     } else {
-        logActivity('⚠️ Imported data had no outline; keeping current story state');
+        logActivity('⚠️ Imported data had no readable story fields; keeping current story state');
     }
 
     const readingPosition = payload.readingPosition;
-    if (readingPosition && typeof readingPosition.chapter === 'number') {
-        saveReadingPosition(readingPosition.chapter, readingPosition.char || 0);
+    if (Number.isInteger(readingPosition?.chapter) && readingPosition.chapter >= 0 && outline[readingPosition.chapter]) {
+        const char = Number.isInteger(readingPosition.char) && readingPosition.char >= 0 ? readingPosition.char : 0;
+        saveReadingPosition(readingPosition.chapter, char);
     } else if (readingPosition === null) {
         clearReadingPosition();
     }

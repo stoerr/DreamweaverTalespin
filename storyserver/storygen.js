@@ -4,6 +4,7 @@ const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage} = require('./openai');
 const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
 const normalizeChapterBody = require('../docs/chapter-body');
+const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
 
 const DEFAULT_CHAT_MODEL = 'gpt-5.1';
 const DEFAULT_TEMPERATURE = 1;
@@ -74,6 +75,7 @@ function parseOutline(text) {
                 title: json.title || null,
                 subtitle: json.subtitle || null,
                 description: json.description || null,
+                storyDetails: typeof json.storyDetails === 'string' ? json.storyDetails : null,
                 characters: json.characters || null,
                 chapters: entries
             };
@@ -101,6 +103,7 @@ function parseOutline(text) {
         title: null,
         subtitle: null,
         description: null,
+        storyDetails: null,
         characters: null,
         chapters: entries
     };
@@ -278,6 +281,8 @@ function normalizeStoryConfig(raw, serverConfig) {
     const config = raw || {};
     return {
         title: config.title,
+        description: typeof config.description === 'string' ? config.description : '',
+        storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',
         language: config.language || config.lang || null,
         storyIdea: config.storyIdea || config.storyPrompt || config.prompt || '',
         model: config.model || config.chatModel || serverConfig.chatModel || DEFAULT_CHAT_MODEL,
@@ -307,43 +312,7 @@ async function generateOutline(storyConfig) {
         json_schema: {
             name: 'story_outline',
             strict: true,
-            schema: {
-                type: 'object',
-                properties: {
-                    title: {type: 'string'},
-                    subtitle: {type: 'string'},
-                    description: {type: 'string'},
-                    characters: {
-                        type: 'array',
-                        minItems: 1,
-                        items: {
-                            type: 'object',
-                            properties: {
-                                name: {type: 'string'},
-                                description: {type: 'string'}
-                            },
-                            required: ['name', 'description'],
-                            additionalProperties: false
-                        }
-                    },
-                    chapters: {
-                        type: 'array',
-                        minItems: 1,
-                        items: {
-                            type: 'object',
-                            properties: {
-                                chaptertitle: {type: 'string'},
-                                chaptershortdescription: {type: 'string'},
-                                chapterdetails: {type: 'string'}
-                            },
-                            required: ['chaptertitle', 'chaptershortdescription', 'chapterdetails'],
-                            additionalProperties: false
-                        }
-                    }
-                },
-                required: ['title', 'subtitle', 'description', 'characters', 'chapters'],
-                additionalProperties: false
-            }
+            schema: STORY_OUTLINE_SCHEMA
         }
     };
 
@@ -379,11 +348,12 @@ async function generateChapterText(index, outline, storyConfig) {
     const messages = [];
 
     var contextInfo = '';
-    if (outline.title || outline.subtitle || outline.description || outline.characters) {
+    if (outline.title || outline.subtitle || outline.description || outline.storyDetails || outline.characters) {
         const meta = {
             title: outline.title,
             subtitle: outline.subtitle,
             description: outline.description,
+            storyDetails: outline.storyDetails,
             characters: outline.characters
         };
         contextInfo += '\n\nBook context:\n```json\n' + JSON.stringify(meta, null, 2) + '\n```';
@@ -1065,8 +1035,9 @@ function storyCharacters(outline) {
     if (!Array.isArray(outline?.characters)) return [];
     return outline.characters.map(character => ({
         name: typeof character?.name === 'string' ? character.name.trim() : '',
-        description: typeof character?.description === 'string' ? character.description.trim() : ''
-    })).filter(character => character.name || character.description);
+        description: typeof character?.description === 'string' ? character.description.trim() : '',
+        characterDetails: typeof character?.characterDetails === 'string' ? character.characterDetails.trim() : ''
+    })).filter(character => character.name || character.description || character.characterDetails);
 }
 
 function characterSheetJobKey(slug, filename) {
@@ -1739,6 +1710,10 @@ const STORY_DETAIL_CSS = `
     }
 `;
 
+function detailTooltipAttributes(text) {
+    return text ? ' tabindex="0" data-bs-title="' + xmlEscape(text) + '"' : '';
+}
+
 function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce, exportProtected) {
     var safeSlug = xmlEscape(slug);
     var base = (baseUrl || '').replace(/\/+$/, '');
@@ -1747,8 +1722,10 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
     const hasCover = Boolean(coverVersion);
     const storyPath = '/stories/' + safeSlug;
     const storyTitle = xmlEscape(outline?.title || config.title || slug);
+    const storyDetails = outline?.storyDetails || config.storyDetails;
     const subtitle = xmlEscape(outline?.subtitle || '');
-    const synopsis = xmlEscape(outline?.description || config.storyIdea || '');
+    const description = outline?.description || config.description;
+    const synopsis = xmlEscape(description || config.storyIdea || '');
     var chapterSection = '';
     if (outline && outline.chapters && outline.chapters.length) {
         var items = '';
@@ -1765,7 +1742,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 renderChapterImage(safeSlug, idx, chapterImages[i], true) +
                 '<div class="chapter-content"><p class="chapter-number">Chapter ' + idx + '</p>' +
                 '<h3 class="chapter-title">' + xmlEscape(title) + '</h3>' +
-                (desc ? '<p class="chapter-summary">' + xmlEscape(desc) + '</p>' : '') +
+                (desc ? '<p class="chapter-summary"' + detailTooltipAttributes(chapter.chaptershortdescription && chapter.chapterdetails) +
+                    '>' + xmlEscape(desc) + '</p>' : '') +
                 '<div class="story-links">' +
                 '<a class="btn story-secondary btn-sm" href="' + xmlEscape(htmlLink) + '">Read chapter</a>' +
                 '<a class="story-link small" href="' + xmlEscape(audioLink) + '">Audio (MP3)</a>' +
@@ -1784,7 +1762,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         const previewVersion = character.version || character.portraitVersion;
         const previewUrl = character.version ? sheetUrl : '/stories/' + safeSlug + '/characters/' + (index + 1) + '.jpg';
         const source = previewVersion ? ' src="' + previewUrl + '?v=' + previewVersion + '"' : '';
-        return '<article class="character-card" data-image-generation="' + sheetUrl + '/generation"' +
+        return '<article class="character-card"' + detailTooltipAttributes(character.characterDetails) +
+            ' data-image-generation="' + sheetUrl + '/generation"' +
             ' data-image-path="' + sheetUrl + '" data-image-kind="character sheet" data-action="regenerate-character-sheet">' +
             '<button class="artwork-zoom character-sheet" type="button" aria-label="Enlarge character sheet for ' + name + '"' +
             (previewVersion ? '' : ' hidden') + '><img' + source + ' alt="Character sheet for ' + name + '"></button>' +
@@ -1848,6 +1827,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         socialMeta +
         '<link rel="alternate" type="application/rss+xml" title="RSS feed for ' + xmlEscape(config.title || slug) + '" href="/stories/' + safeSlug + '/feed.rss">' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
+        '<link rel="stylesheet" href="/weaver/detail-tooltips.css?v=ui-tooltips-1">' +
         '<style>' + STORY_SHELL_CSS + STORY_DETAIL_CSS + ARTWORK_ZOOM_CSS + '</style>' +
         '</head><body>' +
         '<main class="story-page">' +
@@ -1856,7 +1836,12 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '<div class="story-hero-heading"><h1 class="story-heading">' + storyTitle + '</h1>' +
         (subtitle ? '<p class="story-subtitle">' + subtitle + '</p>' : '') + '</div>' +
         coverHtml +
-        (synopsis ? '<p class="story-synopsis">' + synopsis + '</p>' : '') +
+        (synopsis || storyDetails ? '<div class="story-synopsis">' +
+            (synopsis ? '<p class="' + (storyDetails ? 'mb-2' : 'mb-0') + '"' +
+                detailTooltipAttributes(description && storyDetails) + '>' + synopsis + '</p>' : '') +
+            (storyDetails ? '<details><summary>Full story details</summary><div class="story-details-text">' +
+                xmlEscape(storyDetails) + '</div></details>' : '') +
+            '</div>' : '') +
         '<div class="story-actions"><nav class="story-links" aria-label="Story navigation">' +
         (chapterSection ? '<a class="btn story-primary" href="#chapters">Chapters</a>' +
             '<a class="btn story-secondary" href="' + storyPath + '/' + safeSlug + '.epub">Download EPUB</a>' : outlineBtn) +
@@ -1882,6 +1867,9 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '</main>' +
         artworkDialog +
         promptDialog +
+        '<script nonce="' + nonce + '" src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"' +
+        ' integrity="sha384-C6RzsynM9kWDrMNeT87bh95OGNyZPhcTNXj1NW7RuBCsyN/o0jlpcV8Qyq46cDfL" crossorigin="anonymous"></script>' +
+        '<script nonce="' + nonce + '" src="/weaver/detail-tooltips.js?v=ui-tooltips-1"></script>' +
         '<script nonce="' + nonce + '" src="/weaver/admin-token.js"></script>' +
         '<script nonce="' + nonce + '">' +
         '(function(){' +
@@ -2252,6 +2240,7 @@ async function exportStoryForSpa(slug, serverConfig) {
             storyTitle: outline?.title || config.title || slug,
             storySubtitle: outline?.subtitle || raw.subtitle || null,
             storyDescription: outline?.description || raw.description || null,
+            storyDetails: outline?.storyDetails || config.storyDetails || null,
             storyCharacters: storyCharacters(outline || raw),
             outline: chapters,
             selectedIndex: selectedIndex === null || (Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < chapters.length)
@@ -2273,9 +2262,9 @@ async function importStoryFromExport(slug, payload, serverConfig) {
     }
     const validText = value => value == null || typeof value === 'string';
     if (!state || !Array.isArray(state.outline) ||
-        ![state.storyTitle, state.storySubtitle, state.storyDescription].every(validText) ||
+        ![state.storyTitle, state.storySubtitle, state.storyDescription, state.storyDetails].every(validText) ||
         (state.storyCharacters != null && (!Array.isArray(state.storyCharacters) ||
-            !state.storyCharacters.every(ch => ch && validText(ch.name) && validText(ch.description)))) ||
+            !state.storyCharacters.every(ch => ch && [ch.name, ch.description, ch.characterDetails].every(validText)))) ||
         !state.outline.every(ch => ch && typeof ch.title === 'string' && ch.title.trim() &&
             [ch.chapterText, ch.description, ch.details].every(validText))) {
         return {statusCode: 400, headers: {'Content-Type': 'text/plain'}, body: 'Invalid story or chapter data'};
@@ -2293,6 +2282,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         title: state.storyTitle || settings.storyTitle || slug,
         subtitle: state.storySubtitle || '',
         description: state.storyDescription || '',
+        storyDetails: state.storyDetails || '',
         characters: state.storyCharacters || [],
         chapters: (state.outline || []).map(function (ch, idx) {
             return {
@@ -2324,6 +2314,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
     if (!outline.chapters.length) {
         config.subtitle = outline.subtitle;
         config.description = outline.description;
+        config.storyDetails = outline.storyDetails;
         config.characters = outline.characters;
     }
     if (state.selectedIndex === null || (Number.isInteger(state.selectedIndex) && state.selectedIndex >= 0 && state.selectedIndex < outline.chapters.length)) {

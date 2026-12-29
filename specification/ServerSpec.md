@@ -73,6 +73,8 @@ Story-specific endpoints are under /stories/{slug}/….
 2.0 Export story to the SPA
 • GET /stories/{slug}/export.json returns the version 1 SPA export with the export timestamp, saved settings, outline, character descriptions, and available chapter texts. The Story tools menu offers the same JSON as a download. A story with only a config can be loaded as a draft. The endpoint does not generate an outline or chapter text.
 • Both applications accept the same storyState fields. The optional settings object contains application-specific key-value pairs. Each importer applies the settings it recognizes and ignores keys it does not support.
+• The export includes storyDetails and each character's characterDetails when available. The short story description, character cards, and chapter summaries show additional details in Bootstrap tooltips.
+• The short story description also offers an expandable view with the full storyDetails text.
 • If importToken is configured, send it in the X-Story-Import-Token header. Same-origin downloads also accept X-Story-Admin-Token. Cross-origin loading remains available with the secondary read key.
 • 401 Unauthorized if a configured key is missing or incorrect. 404 Not Found if the story does not exist.
 
