@@ -1386,43 +1386,40 @@ function resolveChatElementPath(path, includeChapterTexts) {
     const tokens = parseChatElementPath(path);
     if (tokens.length === 1) {
         if (Object.hasOwn(window.BookOutline?.conceptFields || {}, tokens[0])) {
-            return {set: v => { bookConcept[tokens[0]] = v; }};
+            const key = tokens[0];
+            return {value: bookConcept[key], set: v => { bookConcept[key] = v; }};
         }
         switch (tokens[0]) {
-            case 'title': return {set: v => { storyTitle = v; }};
-            case 'subtitle': return {set: v => { storySubtitle = v; }};
-            case 'description': return {set: v => { storyDescription = v; }};
-            case 'storyDetails': return {set: v => { storyDetails = v; }};
+            case 'title': return {value: storyTitle, set: v => { storyTitle = v; }};
+            case 'subtitle': return {value: storySubtitle, set: v => { storySubtitle = v; }};
+            case 'description': return {value: storyDescription, set: v => { storyDescription = v; }};
+            case 'storyDetails': return {value: storyDetails, set: v => { storyDetails = v; }};
             default: return null;
         }
     }
     if (tokens.length === 3 && tokens[0] === 'characters' && typeof tokens[1] === 'number') {
         const item = storyCharacters?.[tokens[1]];
-        if (!item || !['name', 'description', 'characterDetails'].includes(tokens[2])) return null;
-        return {set: v => { item[tokens[2]] = v; }};
+        const key = tokens[2];
+        if (!item || !['name', 'description', 'characterDetails'].includes(key)) return null;
+        return {value: item[key], set: v => { item[key] = v; }};
     }
     if (tokens.length === 3 && tokens[0] === 'chapters' && typeof tokens[1] === 'number') {
+        if (!Object.hasOwn(CHAT_CHAPTER_FIELDS, tokens[2])) return null;
         const key = CHAT_CHAPTER_FIELDS[tokens[2]];
         const item = outline[tokens[1]];
-        if (!key || !item) return null;
-        if (key === 'chapterText' && !includeChapterTexts) return null;
-        return {set: v => { item[key] = v; }};
+        if (!item || (key === 'chapterText' && !includeChapterTexts)) return null;
+        return {
+            value: item[key],
+            chapterTextIndex: key === 'chapterText' ? tokens[1] : undefined,
+            set: v => { item[key] = v; }
+        };
     }
     return null;
 }
 
-// Applies one change_element call to the story state; returns {ok, path} or {error}
-function applyChatElementChange(path, text, includeChapterTexts) {
-    if (typeof path !== 'string' || typeof text !== 'string') {
-        return {error: 'path and text must be strings'};
-    }
-    const target = resolveChatElementPath(path, includeChapterTexts);
-    if (!target) {
-        return {error: `"${path}" is not an existing text field of the outline`};
-    }
-    const tokens = parseChatElementPath(path);
-    if (tokens[0] === 'chapters' && tokens[1] === activePlayback?.chapterIdx &&
-        CHAT_CHAPTER_FIELDS[tokens[2]] === 'chapterText') {
+// Save either a full field edit or a targeted replacement.
+function writeChatElement(path, target, text) {
+    if (target.chapterTextIndex !== undefined && target.chapterTextIndex === activePlayback?.chapterIdx) {
         stopPlayback();
         resetChapterAudioDownload();
     }
@@ -1431,7 +1428,38 @@ function applyChatElementChange(path, text, includeChapterTexts) {
     renderOutline();
     if (selectedIndex !== null && outline[selectedIndex]) selectOutlineIndex(selectedIndex);
     logActivity(`✏️ Chat changed ${path}`);
+}
+
+function applyChatElementChange(path, text, includeChapterTexts) {
+    if (typeof path !== 'string' || typeof text !== 'string') {
+        return {error: 'path and text must be strings'};
+    }
+    const target = resolveChatElementPath(path, includeChapterTexts);
+    if (!target) {
+        return {error: `"${path}" is not an existing text field of the outline`};
+    }
+    writeChatElement(path, target, text);
     return {ok: true, path};
+}
+
+function replaceInChatElement({path, search, replacement, unique}, includeChapterTexts) {
+    if (typeof path !== 'string' || typeof search !== 'string' || !search ||
+        typeof replacement !== 'string' || typeof unique !== 'boolean') {
+        return {error: 'Expected a string path, a nonempty search string, a string replacement, and a boolean unique'};
+    }
+    const target = resolveChatElementPath(path, includeChapterTexts);
+    if (!target) {
+        return {error: `"${path}" is not an existing text field of the outline`};
+    }
+    const original = target.value;
+    const first = typeof original === 'string' ? original.indexOf(search) : -1;
+    if (first < 0) return {error: 'Search text was not found', path};
+    if (unique && original.indexOf(search, first + 1) >= 0) {
+        return {error: 'Search text occurs more than once', path};
+    }
+    const parts = original.split(search);
+    writeChatElement(path, target, parts.join(replacement));
+    return {ok: true, path, replacements: parts.length - 1};
 }
 
 // Answers the tool calls made by the model during a chat request
@@ -1442,11 +1470,17 @@ function handleChatToolCall(name, argsJson, includeChapterTexts) {
     } catch {
         return JSON.stringify({error: 'arguments are not valid JSON'});
     }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        return JSON.stringify({error: 'arguments must be a JSON object'});
+    }
     if (name === 'get_story_outline') {
         return JSON.stringify(buildOutlineToolOutput(includeChapterTexts));
     }
     if (name === 'change_element') {
         return JSON.stringify(applyChatElementChange(args.path, args.text, includeChapterTexts));
+    }
+    if (name === 'replace_in_element') {
+        return JSON.stringify(replaceInChatElement(args, includeChapterTexts));
     }
     return JSON.stringify({error: `unknown tool ${name}`});
 }
