@@ -42,6 +42,6 @@ Ein Auftrag für Kapitel 5 füllt fehlende Kapitel 1 bis 4 der Reihe nach auf un
 
 ## 4. Änderungen im Story-Chat
 
-Der Chat in der SPA erhält einen aktuellen Schnappschuss der Gliederung und die Nachricht des Nutzers. Mit **Include chapter texts** enthält der Schnappschuss auch die bereits vorhandenen Kapiteltexte. Der Chat kann einzelne Felder über `change_element` ändern. Ein Werkzeugaufruf enthält jeweils den Feldpfad und den neuen Text.
+Der Chat in der SPA erhält einen aktuellen Schnappschuss der Gliederung und die Nachricht des Nutzers. Mit **Include chapter texts** enthält der Schnappschuss auch die bereits vorhandenen Kapiteltexte. `change_element` ersetzt ein ganzes Feld. `replace_in_element` ersetzt exakten Text innerhalb eines Feldes. Fehlt der Suchtext, schlägt der Aufruf fehl. Mit `unique: true` muss der Suchtext genau einmal vorkommen. Mit `unique: false` werden alle Vorkommen ersetzt.
 
 Mehrere Änderungen können in derselben Modellantwort stehen. Die SPA wendet sie in der gelieferten Reihenfolge an. Spätere Requests im selben Chatlauf erhalten die Werkzeugergebnisse im Nachrichtenverlauf. Die Reihenfolge der Felder einer neuen Gliederung setzt dagegen das Outline-Schema fest.

@@ -240,6 +240,7 @@ async function fetchTTSModels(apiKey) {
 
 const STORY_OUTLINE_TOOL_NAME = 'get_story_outline';
 const CHANGE_ELEMENT_TOOL_NAME = 'change_element';
+const REPLACE_IN_ELEMENT_TOOL_NAME = 'replace_in_element';
 const CHAT_MAX_TOOL_ROUNDS = 8;
 
 // Empty for now: no system message is sent. Set this to a non-empty string to send one
@@ -303,7 +304,7 @@ function extractResponsesText(json) {
 /**
  * Answer one user message about the story. Each call is stateless: the request contains a
  * faked get_story_outline function call with its result (the outline), followed by the user
- * message. The model may call get_story_outline again or change_element (possibly several
+ * message. The model may call the editing tools (possibly several
  * calls in parallel); each call is answered via opts.onToolCall and the loop continues until
  * the model returns text.
  * @param {string} apiKey - OpenAI API key
@@ -320,7 +321,8 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
     const outlineDescription = opts.includeChapterTexts
         ? 'Returns the story outline, including the book concept, storyDetails, characterDetails, chapter details, and generated chapter texts.'
         : 'Returns the story outline, including the book concept, storyDetails, characterDetails, and chapter details.';
-    const changeDescription = 'Changes one text field of the story outline (the JSON returned by get_story_outline). '
+    const changeDescription = 'Replaces a whole text field of the story outline (the JSON returned by get_story_outline). '
+        + 'Use replace_in_element for small edits within a field. '
         + 'Change one field per call; several calls may be made in parallel. '
         + 'path: the path of the field, e.g. title, subtitle, description, storyDetails, characters[2].name, characters[2].description, characters[2].characterDetails, '
         + 'chapters[0].chaptertitle, chapters[0].chaptershortdescription, chapters[0].chapterdetails'
@@ -346,8 +348,7 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
             input: input,
             // Responses may contain multiple function_call items in one turn.
             parallel_tool_calls: true,
-            // The fake get_story_outline tool is declared so the faked call in input is valid,
-            // but allowed_tools below restricts the model to change_element
+            // The seeded outline call is part of the input. The model can call the editing tools.
             tools: [
                 {
                     type: 'function',
@@ -371,11 +372,40 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
                     },
                     strict: true,
                 },
+                {
+                    type: 'function',
+                    name: REPLACE_IN_ELEMENT_TOOL_NAME,
+                    description: 'Replaces exact text within one story field. Use this for localized edits without resending the full field. '
+                        + 'The tool fails if the search text is absent or if unique is true and more than one match exists.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            path: {
+                                type: 'string',
+                                description: opts.includeChapterTexts
+                                    ? 'The field path, for example chapters[0].chaptertext.'
+                                    : 'The field path, for example chapters[0].chapterdetails.'
+                            },
+                            search: {type: 'string', description: 'The exact nonempty text to find, including case and whitespace.'},
+                            replacement: {type: 'string', description: 'The literal replacement. An empty string deletes the match.'},
+                            unique: {
+                                type: 'boolean',
+                                description: 'True requires exactly one match. False replaces all occurrences.'
+                            }
+                        },
+                        required: ['path', 'search', 'replacement', 'unique'],
+                        additionalProperties: false,
+                    },
+                    strict: true,
+                },
             ],
             tool_choice: {
                 type: 'allowed_tools',
                 mode: 'auto',
-                tools: [{type: 'function', name: CHANGE_ELEMENT_TOOL_NAME}],
+                tools: [
+                    {type: 'function', name: CHANGE_ELEMENT_TOOL_NAME},
+                    {type: 'function', name: REPLACE_IN_ELEMENT_TOOL_NAME}
+                ],
             },
             store: false,
         };
