@@ -34,12 +34,15 @@ background.
   the paused position. Play starts the selected chapter from its beginning.
 - Platform media controls (headsets, lock screen and keyboard) should pause/resume narration with the same state as the
   on-screen controls. Play Realtime narration through a reusable HTML audio element for browser media-session integration.
-- In the single-column mobile layout, remove decorative side gutters and use nearly the full viewport width for content.
+  For Browser Voice, use a local silent media carrier while playing, paused with speech and released on Stop or completion;
+  failure of the optional carrier must not prevent speech.
+- In the single-column mobile layout, remove decorative side gutters, keep content within the viewport, and wrap long text or controls.
 - During playback (including pause), Previous/Next paragraph (equal-size, mirrored arrow-only colored buttons) jump between the highlighted paragraphs and preserve
   the pause state. Next also goes to the first paragraph of the next chapter; Previous can go to the last paragraph
   of the preceding generated chapter.
 - A vertical two-finger swipe snaps the page to the closest title bar or visible current yellow paragraph in that
-  direction, aligning its top with the viewport. One-finger scrolling stays native.
+  direction, aligning its top with the viewport. One-finger scrolling and pinch zoom stay native. Only claim clearly
+  parallel vertical motion; do not intercept a pinch or navigation while zoomed.
 
 ## Some technical details
 

@@ -281,11 +281,14 @@ footer {
     body {
         padding: 0;
         background: #fff;
+        overflow-wrap: anywhere;
     }
 
     .container,
     .container-fluid {
         border-radius: 0;
+        max-width: 100%;
+        min-width: 0;
         padding-left: 0;
         padding-right: 0;
     }
@@ -305,6 +308,7 @@ footer {
 
     main > .row {
         --bs-gutter-x: 0;
+        max-width: 100%;
         margin-left: 0;
         margin-right: 0;
     }
@@ -313,6 +317,7 @@ footer {
         padding-left: 0;
         padding-right: 0;
         width: 100%;
+        min-width: 0;
     }
 
     .card {
@@ -331,6 +336,44 @@ footer {
     .chapter-paragraph {
         padding-left: 4px;
         padding-right: 4px;
+    }
+
+    /* Let long story words, URLs, model labels and toolbars wrap instead of
+       setting the width of the page through their min-content size. */
+    main, .card, .card-body, .section-content, .story-container,
+    #chapter-text, .list-group, .list-group-item, .chat-log {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    main input, main textarea, main select, main button, main img, main svg {
+        max-width: 100%;
+    }
+
+    .section-titlebar {
+        min-width: 0;
+        flex-wrap: wrap;
+    }
+
+    .section-titlebar .section-scroll-controls,
+    .section-titlebar .section-mode-controls {
+        min-width: 0;
+        max-width: 100%;
+        flex-wrap: wrap;
+    }
+
+    .section-titlebar .section-scroll-controls {
+        margin-left: auto;
+    }
+
+    .playback-file-actions > *, .chat-actions > * {
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    main dialog form > .d-flex {
+        flex-wrap: wrap;
     }
 }
 
@@ -555,6 +598,13 @@ footer {
     white-space: nowrap;
     padding-left: 0.35rem;
     padding-right: 0.35rem;
+}
+
+@media (max-width: 767.98px) {
+    .story-storage-actions button {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
 
 @media (max-width: 480px) {
