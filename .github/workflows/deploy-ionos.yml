@@ -2,6 +2,17 @@ name: Deploy to IONOS
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: Git ref to deploy
+        required: true
+        type: string
+    secrets:
+      IONOS_SSH_PRIVATE_KEY:
+        required: true
+      IONOS_KNOWN_HOSTS:
+        required: true
 
 permissions:
   contents: read
@@ -16,10 +27,10 @@ jobs:
     environment: ionos
     timeout-minutes: 15
     steps:
-      - name: Check out develop
+      - name: Check out the deployment revision
         uses: actions/checkout@v4
         with:
-          ref: refs/heads/develop
+          ref: ${{ inputs.checkout_ref || github.sha }}
           persist-credentials: false
 
       - name: Deploy and restart the story server
