@@ -187,7 +187,7 @@ function buildOutlineResponse(bodyText) {
 function buildMarkdownResponse(text) {
     return {
         statusCode: 200,
-        headers: {'Content-Type': 'text/markdown'},
+        headers: {'Content-Type': 'text/markdown; charset=utf-8'},
         body: text
     };
 }
@@ -1226,16 +1226,15 @@ function backgroundGenerateCover(slug, paths, storyConfig, outline, options) {
 
 const chapterImageQueues = new Map();
 
-function backgroundGenerateChapterImages(slug, paths, storyConfig, outline, characters) {
-    if (chapterImageQueues.has(slug)) return;
-    const pending = new Set(outline.chapters.map((_, index) => index + 1));
-    chapterImageQueues.set(slug, pending);
-    generateChapterImages(slug, paths, storyConfig, outline, characters, pending)
+function backgroundGenerateChapterImages(slug, paths, storyConfig, outline, characters, chapterIndex, changes) {
+    const pending = new Set(chapterIndex === null ? outline.chapters.map((_, index) => index + 1) : [chapterIndex]);
+    chapterImageQueues.set(slug, {pending, chapterIndex});
+    generateChapterImages(slug, paths, storyConfig, outline, characters, pending, changes)
         .catch(error => logError('Chapter images unavailable for story ' + slug, error))
         .finally(() => chapterImageQueues.delete(slug));
 }
 
-async function generateChapterImages(slug, paths, storyConfig, outline, characters, pending) {
+async function generateChapterImages(slug, paths, storyConfig, outline, characters, pending, changes) {
     const references = await loadCharacterSheetReferences(paths, characters);
     const characterList = characters.map((character, index) =>
         (index + 1) + '. ' + [character.name, character.description].filter(Boolean).join(': '));
@@ -1257,7 +1256,8 @@ async function generateChapterImages(slug, paths, storyConfig, outline, characte
                 ...(references.length ? [
                     'Use the attached sheets to match the appearance of any characters you depict. The sheets match the numbered list below in order. Within a grid, read left to right and top to bottom.',
                     ...characterList
-                ] : [])
+                ] : []),
+                ...(changes ? ['Additional visual direction for this chapter illustration:', changes] : [])
             ].join('\n');
             logInfo('Generating image for chapter ' + index + ' of story ' + slug);
             await generateStoryImage(paths.chapterImage(index), prompt, storyConfig, references);
@@ -1273,7 +1273,7 @@ async function generateChapterImages(slug, paths, storyConfig, outline, characte
 async function serveChapterImage(slug, index, serverConfig, method) {
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
     if (!await fileExists(paths.config)) return buildMissing();
-    const pending = chapterImageQueues.get(slug)?.has(index);
+    const pending = chapterImageQueues.get(slug)?.pending.has(index);
     const file = paths.chapterImage(index);
     if (await fileExists(file)) {
         if (method === 'HEAD') return {statusCode: 200, headers: {'Content-Type': 'image/jpeg'}};
@@ -1284,11 +1284,11 @@ async function serveChapterImage(slug, index, serverConfig, method) {
     return pending ? buildPendingImage() : buildMissing();
 }
 
-async function serveChapterImageGeneration(slug, serverConfig, method) {
+async function serveChapterImageGeneration(slug, serverConfig, method, chapterIndex = null, changes = '') {
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
     if (!await fileExists(paths.config)) return buildMissing();
     if (method === 'GET') {
-        const pending = [...(chapterImageQueues.get(slug) || [])];
+        const pending = [...(chapterImageQueues.get(slug)?.pending || [])];
         const files = await fs.promises.readdir(paths.chaptersDir).catch(error => {
             if (error.code === 'ENOENT') return [];
             throw error;
@@ -1299,18 +1299,22 @@ async function serveChapterImageGeneration(slug, serverConfig, method) {
         return {statusCode: 200, headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store'},
             body: JSON.stringify({pending, versions: Object.fromEntries(entries)})};
     }
-    if (chapterImageQueues.has(slug)) return buildPendingImage();
     const outline = await loadOutline(paths);
     const storyConfRaw = await loadStoryConfig(paths);
     if (!storyConfRaw || !outline?.chapters?.length) return buildMissing();
+    if (chapterIndex !== null && !outline.chapters[chapterIndex - 1]) return buildMissing();
     const characters = storyCharacters(outline);
     const sheets = characters.map((character, i) => characterSheetFilename(i + 1, character.name));
     const ready = await Promise.all(sheets.map(file => fileExists(path.join(paths.charactersDir, file))));
-    if (chapterImageQueues.has(slug)) return buildPendingImage();
+    const active = chapterImageQueues.get(slug);
+    if (active) {
+        if (!changes && active.chapterIndex === chapterIndex) return buildPendingImage();
+        return buildConflict('Wait for the current chapter image generation to finish.');
+    }
     if (ready.includes(false) || sheets.some(file => jobs.has(characterSheetJobKey(slug, file)))) {
         return buildConflict('Wait for the character sheets to finish before generating chapter images.');
     }
-    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, characters);
+    backgroundGenerateChapterImages(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline, characters, chapterIndex, changes);
     return buildPendingImage();
 }
 
@@ -1468,79 +1472,207 @@ async function servePlaylist(slug, serverConfig) {
 
 function renderChapterImage(slug, index, version, thumbnail = false) {
     const url = '/stories/' + slug + '/chapters/' + index + '.jpg';
-    const source = version ? 'src="' + url + '?v=' + version + '"' : 'hidden';
+    const source = version ? ' src="' + url + '?v=' + version + '"' : '';
     const layout = thumbnail ? 'chapter-image-thumbnail' : 'w-100 mb-3';
-    return '<img ' + source + ' data-chapter-image="' + url + '" data-chapter-index="' + index + '" data-version="' +
-        (version || '') + '" class="img-fluid rounded ' + layout + '" alt="Illustration for chapter ' + index + '">';
+    return '<button class="artwork-zoom rounded ' + layout + '" type="button" aria-label="Enlarge illustration for chapter ' +
+        index + '"' + (version ? '' : ' hidden') + '><img' + source + ' data-chapter-image="' + url +
+        '" data-chapter-index="' + index + '" data-version="' + (version || '') +
+        '" alt="Illustration for chapter ' + index + '"></button>';
 }
+
+function renderChapterImageButton(index, version) {
+    return '<button class="btn btn-outline-secondary btn-sm" type="button" disabled data-chapter-regenerate="' +
+        index + '">' + (version ? 'Regenerate image' : 'Generate image') + '</button>';
+}
+
+function renderChapterImageStatus(index) {
+    return '<p id="chapter-image-status-' + index + '" class="text-muted small mb-0" role="status"></p>';
+}
+
+const ARTWORK_DIALOG_HTML = '<dialog id="artwork-dialog" aria-label="Enlarged image">' +
+    '<button type="button" aria-label="Close enlarged image"><img alt=""></button></dialog>';
+
+const ARTWORK_ZOOM_CSS = `
+    .artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;background:transparent}
+    .artwork-zoom img{display:block;width:100%;height:auto}
+    #artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden}
+    #artwork-dialog::backdrop{background:rgba(0,0,0,.85)}
+    #artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out}
+    #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain}
+    #image-prompt-dialog{width:min(28rem,calc(100% - 2rem));border:0}
+    #image-prompt-dialog::backdrop{background:rgba(0,0,0,.4)}
+`;
+
+const ARTWORK_ZOOM_SCRIPT = `
+    const artworkDialog = document.getElementById('artwork-dialog');
+    if (artworkDialog) {
+        const enlarged = artworkDialog.querySelector('img');
+        artworkDialog.querySelector('button').addEventListener('click', () => artworkDialog.close());
+        document.querySelectorAll('.artwork-zoom').forEach(button => {
+            button.addEventListener('click', () => {
+                const thumbnail = button.querySelector('img');
+                enlarged.src = thumbnail.src;
+                enlarged.alt = thumbnail.alt;
+                artworkDialog.showModal();
+            });
+        });
+    }
+`;
+
+const IMAGE_PROMPT_DIALOG_HTML = '<dialog id="image-prompt-dialog" class="rounded shadow p-3" aria-labelledby="image-prompt-title">' +
+        '<form method="dialog">' +
+        '<h2 id="image-prompt-title" class="h5"></h2>' +
+        '<label for="image-admin-token" class="form-label">Admin token</label>' +
+        '<input id="image-admin-token" class="form-control mb-3" type="password" required autocomplete="off" autofocus>' +
+        '<div data-optional-prompt>' +
+        '<label for="image-prompt" class="form-label">Additional prompt (optional)</label>' +
+        '<textarea id="image-prompt" class="form-control" rows="3" maxlength="' + MAX_IMAGE_CHANGES + '"></textarea></div>' +
+        '<div class="d-flex justify-content-end gap-2 mt-3"><button class="btn btn-outline-secondary" type="button" data-cancel>Cancel</button>' +
+        '<button class="btn btn-primary" type="submit">Generate</button></div></form></dialog>';
+
+const IMAGE_PROMPT_DIALOG_SCRIPT = `
+    const promptDialog = document.getElementById('image-prompt-dialog');
+    const promptInput = promptDialog?.querySelector('textarea');
+    const adminInput = promptDialog?.querySelector('input[type="password"]');
+    let confirmPrompt;
+    function openAdminDialog(title, draft, submit) {
+        promptDialog.querySelector('h2').textContent = title;
+        promptDialog.querySelector('[data-optional-prompt]').hidden = draft === null;
+        promptInput.value = draft ?? '';
+        adminInput.value = '';
+        confirmPrompt = submit;
+        promptDialog.showModal();
+    }
+    if (promptDialog) {
+        promptDialog.querySelector('[data-cancel]').addEventListener('click', () => promptDialog.close());
+        promptDialog.addEventListener('close', () => { adminInput.value = ''; });
+        promptDialog.querySelector('form').addEventListener('submit', event => {
+            event.preventDefault();
+            const token = adminInput.value.trim();
+            if (!token) {
+                adminInput.value = '';
+                adminInput.reportValidity();
+                return;
+            }
+            const changes = promptInput.value;
+            promptDialog.close();
+            confirmPrompt(token, changes);
+        });
+    }
+`;
 
 const CHAPTER_IMAGE_SCRIPT = `
     function loadChapterImages(openAdminDialog) {
-        const images = [...document.querySelectorAll('img[data-chapter-image]')];
-        if (!images.length) return;
-        const button = document.getElementById('generate-chapter-images');
-        const status = document.getElementById('chapter-image-status');
+        const chapters = [...document.querySelectorAll('button[data-chapter-regenerate]')].map(button => {
+            const index = Number(button.dataset.chapterRegenerate);
+            return {
+                index,
+                button,
+                image: document.querySelector('img[data-chapter-index="' + index + '"]'),
+                status: document.getElementById('chapter-image-status-' + index),
+                draft: ''
+            };
+        });
+        if (!chapters.length) return;
+        const batchButton = document.getElementById('generate-chapter-images');
+        const batchStatus = document.getElementById('chapter-image-status');
         const endpoint = '/stories/' + slug + '/chapter-image-generation';
-        const progress = button ? 'Generating chapter images…' : 'Generating chapter image…';
+        const localStatus = batchStatus || chapters[0].status;
+        const buttons = chapters.map(chapter => chapter.button);
+        if (batchButton) buttons.push(batchButton);
 
-        async function poll(previousVersions) {
+        function setBusy(busy) {
+            buttons.forEach(button => { button.disabled = busy; });
+        }
+
+        async function poll(request) {
             try {
                 const response = await fetch(endpoint, {cache: 'no-store'});
                 if (!response.ok) throw new Error('Chapter image status unavailable');
                 const {pending, versions} = await response.json();
                 const pendingChapters = new Set(pending);
-                const active = images.some(image => pendingChapters.has(Number(image.dataset.chapterIndex)));
-                const results = await Promise.allSettled(images.map(async image => {
-                    const version = versions[image.dataset.chapterIndex];
+                await Promise.all(chapters.map(async chapter => {
+                    const {index, image, button, status} = chapter;
+                    const version = versions[index];
+                    status.textContent = pendingChapters.has(index) ? 'Generating chapter image…' : '';
                     if (!version || version === image.dataset.version) return;
                     const replacement = new Image();
                     replacement.src = image.dataset.chapterImage + '?v=' + encodeURIComponent(version);
-                    await replacement.decode();
+                    try {
+                        await replacement.decode();
+                    } catch (error) {
+                        status.textContent = 'Could not load the updated image.';
+                        return;
+                    }
                     image.src = replacement.src;
                     image.dataset.version = version;
-                    image.hidden = false;
+                    image.closest('button').hidden = false;
+                    button.textContent = 'Regenerate image';
                 }));
-                if (active) {
-                    status.textContent = progress;
-                    setTimeout(() => poll(previousVersions), 4000);
+                if (batchStatus) batchStatus.textContent = pending.length ? 'Generating chapter images…' : '';
+                if (pending.length) {
+                    if (!batchStatus && !pendingChapters.has(chapters[0].index) && !localStatus.textContent) {
+                        localStatus.textContent = 'Another chapter image is being generated…';
+                    }
+                    setTimeout(() => poll(request), 4000);
                     return;
                 }
-                const unchanged = previousVersions && images.some((image, index) => image.dataset.version === previousVersions[index]);
-                const failedToLoad = results.some(result => result.status === 'rejected');
-                status.textContent = unchanged || failedToLoad ? 'Some chapter images could not be updated.' : '';
-                if (button && images.every(image => image.dataset.version)) button.textContent = 'Regenerate chapter images';
+                if (request) {
+                    const unchanged = request.previous.some(([chapter, version]) => chapter.image.dataset.version === version);
+                    if (unchanged) request.status.textContent = request.chapter
+                        ? 'Could not update the chapter image.' : 'Some chapter images could not be updated.';
+                    else if (request.chapter) request.chapter.draft = '';
+                }
+                if (batchButton && chapters.every(chapter => chapter.image.dataset.version)) {
+                    batchButton.textContent = 'Regenerate chapter images';
+                }
             } catch (error) {
-                status.textContent = 'Could not load chapter image status.';
+                (request?.status || localStatus).textContent = 'Could not load chapter image status.';
             }
-            if (button) button.disabled = false;
+            setBusy(false);
         }
 
-        async function generateChapterImages(token) {
-            button.disabled = true;
-            status.textContent = progress;
-            const previousVersions = images.map(image => image.dataset.version);
+        async function generate(token, chapter, changes = '') {
+            setBusy(true);
+            const status = chapter ? chapter.status : batchStatus;
+            status.textContent = chapter ? 'Generating chapter image…' : 'Generating chapter images…';
+            const targets = chapter ? [chapter] : chapters;
+            const request = {status, chapter, previous: targets.map(target => [target, target.image.dataset.version])};
             try {
-                const response = await fetch(endpoint, {
+                const options = {
                     method: 'POST',
-                    headers: {'X-Story-Action': 'generate-chapter-images', 'X-Story-Admin-Token': token},
+                    headers: {
+                        'X-Story-Action': chapter ? 'regenerate-chapter-image' : 'generate-chapter-images',
+                        'X-Story-Admin-Token': token
+                    },
                     credentials: 'omit',
                     redirect: 'error'
-                });
+                };
+                if (chapter) chapter.draft = changes;
+                if (changes.trim()) {
+                    options.headers['Content-Type'] = 'application/json';
+                    options.body = JSON.stringify({changes: changes.trim()});
+                }
+                const response = await fetch(chapter ? endpoint + '/' + chapter.index : endpoint, options);
                 if ([401, 403, 409].includes(response.status)) {
                     status.textContent = await response.text();
-                    button.disabled = false;
+                    setBusy(false);
                     return;
                 }
                 if (response.status !== 202) throw new Error('Chapter image generation was not accepted');
-                await poll(previousVersions);
+                await poll(request);
             } catch (error) {
                 status.textContent = 'Could not start chapter image generation.';
-                button.disabled = false;
+                setBusy(false);
             }
         }
-        if (button && openAdminDialog) {
-            button.addEventListener('click', () => openAdminDialog(button.textContent, null, generateChapterImages));
-        }
+        batchButton?.addEventListener('click', () => openAdminDialog(batchButton.textContent, null, token => generate(token, null)));
+        chapters.forEach(chapter => {
+            chapter.button.addEventListener('click', () => openAdminDialog(
+                chapter.button.textContent + ' for chapter ' + chapter.index, chapter.draft,
+                (token, changes) => generate(token, chapter, changes)
+            ));
+        });
         poll();
     }
 `;
@@ -1588,10 +1720,6 @@ const STORY_DETAIL_CSS = `
     .character-copy{flex:1;min-width:0;max-width:65ch}
     .character-card p{line-height:1.5;margin:0 0 .65rem}
     .character-card [data-image-status]{margin:.35rem 0 0}
-    .artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;background:transparent}.artwork-zoom img{display:block;width:100%;height:auto}
-    #image-prompt-dialog{width:min(28rem,calc(100% - 2rem));border:0} #image-prompt-dialog::backdrop{background:rgba(0,0,0,.4)}
-    #artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden} #artwork-dialog::backdrop{background:rgba(0,0,0,.85)}
-    #artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out} #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain}
     @media(min-width:48rem){
         .story-hero.with-cover{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);grid-template-areas:'heading cover' 'synopsis cover' 'actions cover';column-gap:2rem}
         .chapter-card{flex-direction:row}.chapter-image-thumbnail{width:min(43%,24rem);flex-shrink:0}
@@ -1630,7 +1758,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 '<a class="btn story-secondary btn-sm" href="' + xmlEscape(htmlLink) + '">Read chapter</a>' +
                 '<a class="story-link small" href="' + xmlEscape(audioLink) + '">Audio (MP3)</a>' +
                 '<a class="story-link small" href="' + xmlEscape(mdLink) + '">Markdown</a>' +
-                '</div></div></li>';
+                renderChapterImageButton(idx, chapterImages[i]) +
+                '</div>' + renderChapterImageStatus(idx) + '</div></li>';
         }
         chapterSection = '<section class="story-section" id="chapters" aria-labelledby="chapters-heading">' +
             '<h2 class="story-section-title" id="chapters-heading">Chapters</h2><ol class="chapter-list">' + items + '</ol></section>';
@@ -1676,20 +1805,10 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         (hasCover ? '' : 'Generating cover…') + '</p>' : '';
     const coverGeneration = hasOutline ? ' data-image-generation="/stories/' + safeSlug + '/cover-generation"' +
         ' data-image-path="' + coverPath + '" data-image-kind="cover" data-action="regenerate-cover"' : '';
-    const artworkDialog = coverHtml ? '<dialog id="artwork-dialog" aria-label="Enlarged image">' +
-        '<button type="button" aria-label="Close enlarged image"><img alt=""></button></dialog>' : '';
+    const artworkDialog = coverHtml ? ARTWORK_DIALOG_HTML : '';
     const chapterControls = chapterImages.length ? '<button id="generate-chapter-images" class="btn story-secondary btn-sm" type="button" disabled>' +
         (chapterImages.every(Boolean) ? 'Regenerate chapter images' : 'Generate chapter images') + '</button>' : '';
-    const promptDialog = hasOutline ? '<dialog id="image-prompt-dialog" class="rounded shadow p-3" aria-labelledby="image-prompt-title">' +
-        '<form method="dialog">' +
-        '<h2 id="image-prompt-title" class="h5"></h2>' +
-        '<label for="image-admin-token" class="form-label">Admin token</label>' +
-        '<input id="image-admin-token" class="form-control mb-3" type="password" required autocomplete="off" autofocus>' +
-        '<div data-optional-prompt>' +
-        '<label for="image-prompt" class="form-label">Additional prompt (optional)</label>' +
-        '<textarea id="image-prompt" class="form-control" rows="3" maxlength="' + MAX_IMAGE_CHANGES + '"></textarea></div>' +
-        '<div class="d-flex justify-content-end gap-2 mt-3"><button class="btn btn-outline-secondary" type="button" data-cancel>Cancel</button>' +
-        '<button class="btn btn-primary" type="submit">Generate</button></div></form></dialog>' : '';
+    const promptDialog = hasOutline ? IMAGE_PROMPT_DIALOG_HTML : '';
 
     var socialMeta = '';
     if (hasCover) {
@@ -1714,7 +1833,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         socialMeta +
         '<link rel="alternate" type="application/rss+xml" title="RSS feed for ' + xmlEscape(config.title || slug) + '" href="/stories/' + safeSlug + '/feed.rss">' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
-        '<style>' + STORY_SHELL_CSS + STORY_DETAIL_CSS + '</style>' +
+        '<style>' + STORY_SHELL_CSS + STORY_DETAIL_CSS + ARTWORK_ZOOM_CSS + '</style>' +
         '</head><body>' +
         '<main class="story-page">' +
         '<a class="story-link story-back" href="/storyindex.html">&larr; All stories</a>' +
@@ -1755,35 +1874,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         'function setStatus(msg,cls){statusEl.textContent=msg;statusEl.className="mb-3 "+(cls||"text-muted small");}' +
         'function poll(){setStatus("Generating outline...","text-info");fetch("/stories/"+slug+"/outline.json").then(function(r){if(r.status===200){r.json().then(function(){location.reload();});return;}if(r.status===202){setTimeout(poll,1500);return;}setStatus("Failed: "+r.status+" "+r.statusText,"text-danger");}).catch(function(e){setStatus("Error: "+e.message,"text-danger");});}' +
         'if(btn){btn.addEventListener("click",function(){poll();});}' +
-        `const promptDialog = document.getElementById('image-prompt-dialog');
-        const promptInput = promptDialog?.querySelector('textarea');
-        const adminInput = promptDialog?.querySelector('input[type="password"]');
-        let confirmPrompt;
-        function openAdminDialog(title, draft, submit) {
-            promptDialog.querySelector('h2').textContent = title;
-            promptDialog.querySelector('[data-optional-prompt]').hidden = draft === null;
-            promptInput.value = draft ?? '';
-            adminInput.value = '';
-            confirmPrompt = submit;
-            promptDialog.showModal();
-        }
-        if (promptDialog) {
-            promptDialog.querySelector('[data-cancel]').addEventListener('click', () => promptDialog.close());
-            promptDialog.addEventListener('close', () => { adminInput.value = ''; });
-            promptDialog.querySelector('form').addEventListener('submit', event => {
-                event.preventDefault();
-                const token = adminInput.value.trim();
-                if (!token) {
-                    adminInput.value = '';
-                    adminInput.reportValidity();
-                    return;
-                }
-                const changes = promptInput.value;
-                promptDialog.close();
-                confirmPrompt(token, changes);
-            });
-        }
-        document.querySelectorAll('[data-image-generation]').forEach(container => {
+        IMAGE_PROMPT_DIALOG_SCRIPT +
+        `document.querySelectorAll('[data-image-generation]').forEach(container => {
             const regenerate = container.querySelector('[data-regenerate-image]');
             const preview = container.querySelector('.artwork-zoom');
             const image = preview.querySelector('img');
@@ -1863,20 +1955,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 openAdminDialog(regenerate.getAttribute('aria-label') || regenerate.textContent, draft, requestImage);
             });
             pollImage(displayedVersion);
-        });
-        const artworkDialog = document.getElementById('artwork-dialog');
-        if (artworkDialog) {
-            const enlarged = artworkDialog.querySelector('img');
-            artworkDialog.querySelector('button').addEventListener('click', () => artworkDialog.close());
-            document.querySelectorAll('.artwork-zoom').forEach(button => {
-                button.addEventListener('click', () => {
-                    const thumbnail = button.querySelector('img');
-                    enlarged.src = thumbnail.src;
-                    enlarged.alt = thumbnail.alt;
-                    artworkDialog.showModal();
-                });
-            });
-        }` + CHAPTER_IMAGE_SCRIPT +
+        });` + ARTWORK_ZOOM_SCRIPT + CHAPTER_IMAGE_SCRIPT +
         'loadChapterImages(openAdminDialog);' +
         '})();' +
         '</script>' +
@@ -1894,7 +1973,8 @@ function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
         '<title>Chapter ' + idx + '</title>' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
         '<script nonce="' + nonce + '" src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>' +
-        '<style>body{background:#f8fafc;} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} .chapter-body h1{font-size:1.6rem;margin-bottom:1rem;} .chapter-body p{line-height:1.7;}</style>' +
+        '<style>body{background:#f8fafc;} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} .chapter-body h1{font-size:1.6rem;margin-bottom:1rem;} .chapter-body p{line-height:1.7;}' +
+        ARTWORK_ZOOM_CSS + '</style>' +
         '</head><body>' +
         '<div class="container py-4">' +
         '<div class="mb-3"><a class="btn btn-outline-secondary btn-sm" href="/stories/' + safeSlug + '/index.html">&larr; Back to story</a></div>' +
@@ -1904,11 +1984,12 @@ function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
         '<div class="d-flex align-items-center">' + prev + next + '</div>' +
         '</div>' +
         '<div id="status" class="text-muted mb-2 small">Loading chapter...</div>' +
-        '<div>' + renderChapterImage(safeSlug, idx, imageVersion) +
-        '<p id="chapter-image-status" class="text-muted small mb-0" role="status"></p></div>' +
+        '<div class="mb-3">' + renderChapterImage(safeSlug, idx, imageVersion) +
+        renderChapterImageButton(idx, imageVersion) + renderChapterImageStatus(idx) + '</div>' +
         '<div id="chapter-content" class="chapter-body"></div>' +
         '</div>' +
         '</div>' +
+        ARTWORK_DIALOG_HTML + IMAGE_PROMPT_DIALOG_HTML +
         '<script nonce="' + nonce + '">' +
         '(function(){' +
         'var slug="' + safeSlug + '";' +
@@ -1921,8 +2002,8 @@ function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
         'function loadOutline(){return fetch("/stories/"+slug+"/outline.json").then(function(r){if(r.status===200)return r.json();if(r.status===202){setStatus("Generating outline...","text-info");return new Promise(function(res){setTimeout(function(){loadOutline().then(res);},1500);});}throw new Error("Failed to load outline: "+r.status);});}' +
         'function updateNav(outline){if(!outline||!outline.chapters)return;var total=outline.chapters.length; if(idx>=total) {nextLink.classList.add("disabled"); nextLink.href="#";} else {nextLink.classList.remove("disabled"); nextLink.href="/stories/"+slug+"/chapters/"+(idx+1)+".html";} var ch=outline.chapters[idx-1]; if(ch){titleEl.textContent="Chapter "+idx+": "+(ch.chaptertitle||ch.title||"");}}' +
         'function loadMarkdown(){setStatus("Generating chapter content...","text-info");return fetch("/stories/"+slug+"/chapters/"+idx+".md").then(function(r){if(r.status===200)return r.text();if(r.status===202){setStatus("Chapter is being generated...","text-info");return new Promise(function(res){setTimeout(function(){loadMarkdown().then(res);},1500);});}throw new Error("Failed to load chapter: "+r.status);});}' +
-        CHAPTER_IMAGE_SCRIPT +
-        'loadOutline().then(function(out){updateNav(out);loadChapterImages();}).catch(function(e){setStatus(e.message,"text-danger");});' +
+        IMAGE_PROMPT_DIALOG_SCRIPT + ARTWORK_ZOOM_SCRIPT + CHAPTER_IMAGE_SCRIPT +
+        'loadOutline().then(function(out){updateNav(out);loadChapterImages(openAdminDialog);}).catch(function(e){setStatus(e.message,"text-danger");});' +
         'loadMarkdown().then(function(md){setStatus("","text-muted");contentEl.innerHTML=marked.parse(md);}).catch(function(e){setStatus(e.message,"text-danger");});' +
         '})();' +
         '</script>' +
