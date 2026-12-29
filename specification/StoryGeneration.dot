@@ -1,0 +1,84 @@
+digraph StoryGeneration {
+    graph [
+        charset="UTF-8", rankdir=TB, bgcolor="white", pad=0.25,
+        nodesep=0.26, ranksep=0.52, labeljust=l, labelloc=t,
+        fontname="Helvetica", fontsize=18,
+        label="Textgenerierung einer Geschichte"
+    ];
+    node [
+        shape=box, style="rounded,filled", fillcolor="white", color="#64748b",
+        fontname="Helvetica", fontsize=11, margin="0.13,0.09"
+    ];
+    edge [color="#334155", fontcolor="#334155", fontname="Helvetica", fontsize=10, arrowsize=0.7];
+
+    inputs [label="Story-Prompt · Sprache", fillcolor="#f1f5f9"];
+    outline_in [label="Outline-Systemprompt + JSON-Schema\nSPA: zusätzlicher Ideenanstoß", fillcolor="#f1f5f9"];
+
+    subgraph cluster_outline {
+        label="1   Gliederung · ein Request";
+        labelloc=b;
+        color="#93c5fd";
+        style=rounded;
+
+        outline_request [label="Gliederung erzeugen", fillcolor="#dbeafe"];
+        title [label="title\nBuchtitel"];
+        subtitle [label="subtitle\nUntertitel"];
+        synopsis [label="description\nKurzbeschreibung"];
+        plot [label="storyDetails\nAusführliche Handlung"];
+        { rank=same; title; subtitle; synopsis; plot; }
+
+        character_name [label="characters[i].name\nFigurenname", fillcolor="#eff6ff"];
+        character_summary [label="characters[i].description\nKurzprofil", fillcolor="#eff6ff"];
+        character_details [label="characters[i].characterDetails\nAusführliches Profil", fillcolor="#eff6ff"];
+        next_character [label="characters[i+1].name\nName der nächsten Figur", fillcolor="#eff6ff"];
+        { rank=same; character_name; character_summary; character_details; next_character; }
+
+        chapter_title [label="chapters[j].chaptertitle\nKapiteltitel", fillcolor="#eff6ff"];
+        chapter_summary [label="chapters[j].chaptershortdescription\nKurzbeschreibung", fillcolor="#eff6ff"];
+        chapter_details [label="chapters[j].chapterdetails\nKapiteldetails", fillcolor="#eff6ff"];
+        next_chapter [label="chapters[j+1].chaptertitle\nTitel des nächsten Kapitels", fillcolor="#eff6ff"];
+        { rank=same; chapter_title; chapter_summary; chapter_details; next_chapter; }
+
+        outline [label="Gespeicherte Gliederung", fillcolor="#dbeafe"];
+
+        outline_request -> title;
+        title -> subtitle -> synopsis -> plot [style=dashed, color="#2563eb"];
+        plot -> character_name [style=dashed, color="#2563eb", label="erste Figur"];
+        character_name -> character_summary -> character_details -> next_character [style=dashed, color="#2563eb"];
+        character_details -> chapter_title [style=dashed, color="#2563eb", label="nach letzter Figur"];
+        chapter_title -> chapter_summary -> chapter_details -> next_chapter [style=dashed, color="#2563eb"];
+        chapter_details -> outline [label="nach letztem Kapitel"];
+    }
+
+    subgraph cluster_prose {
+        label="2   Kapiteltext · ein Request pro Kapitel n";
+        labelloc=b;
+        color="#86bf9b";
+        style=rounded;
+
+        context [label="Systemnachricht\nKapitel-Systemprompt, Sprache, Story-Prompt\nBuchmetadaten und Figurenprofile"];
+        history [label="Frühere Kapitel 1 … n−1\nUser: Titel und Kurzbeschreibung\nAssistant: vorhandener Fließtext"];
+        target [label="Letzte User-Nachricht\nTitel, Kurzbeschreibung und Details\ndes Zielkapitels n"];
+        { rank=same; context; history; target; }
+
+        chapter_request [label="Fließtext für Kapitel n erzeugen", fillcolor="#dcfce7"];
+        chapter_text [label="Gespeicherter Kapiteltext n", fillcolor="#dcfce7"];
+
+        context -> history -> target [style=dotted, label="Nachrichtenfolge"];
+        context -> chapter_request;
+        history -> chapter_request;
+        target -> chapter_request;
+        chapter_request -> chapter_text;
+        chapter_text -> history [constraint=false, label="Kontext für n + 1"];
+    }
+
+    { rank=same; inputs; outline_in; }
+    inputs -> outline_request;
+    outline_in -> outline_request;
+    outline -> context;
+    outline -> history;
+    outline -> target;
+
+    legend [shape=plaintext, fontsize=10, label="Durchgezogen: Datenübergabe     Gestrichelt: implizite Feldfolge im selben Request     Gepunktet: Reihenfolge der Eingaben"];
+    chapter_text -> legend [style=invis];
+}
