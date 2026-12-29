@@ -278,7 +278,6 @@ function normalizeStoryConfig(raw, serverConfig) {
     const config = raw || {};
     return {
         title: config.title,
-        author: config.author || config.creator || null,
         language: config.language || config.lang || null,
         storyIdea: config.storyIdea || config.storyPrompt || config.prompt || '',
         model: config.model || config.chatModel || serverConfig.chatModel || DEFAULT_CHAT_MODEL,
@@ -780,8 +779,8 @@ function buildEpubXhtml(title, lang, bodyHtml) {
     ].join('\n');
 }
 
-function buildEpubNav(outline, hasCharacters) {
-    const safeTitle = xmlEscape(outline.title || 'Story');
+function buildEpubNav(outline, title, hasCharacters) {
+    const safeTitle = xmlEscape(title);
     const items = (outline.chapters || []).map(function (ch, idx) {
         const i = idx + 1;
         const padded = String(i).padStart(3, '0');
@@ -810,8 +809,8 @@ function buildEpubNav(outline, hasCharacters) {
     ].join('\n');
 }
 
-function buildEpubNcx(identifier, outline, hasCharacters) {
-    const safeTitle = xmlEscape(outline.title || 'Story');
+function buildEpubNcx(identifier, outline, title, hasCharacters) {
+    const safeTitle = xmlEscape(title);
     const navPoints = (outline.chapters || []).map(function (ch, idx) {
         const i = idx + 1;
         const padded = String(i).padStart(3, '0');
@@ -845,11 +844,26 @@ function buildEpubNcx(identifier, outline, hasCharacters) {
     ].join('\n');
 }
 
-function buildEpubOpf(identifier, outline, storyConfig, images, hasCharacters) {
-    const title = outline.title || storyConfig.title || 'Story';
-    const author = storyConfig.author || '';
-    const lang = (storyConfig.language || 'en').split(/[_-]/)[0] || 'en';
-    const description = outline.description || outline.subtitle || '';
+async function epubMetadata(outline, storyConfig, outlineFile) {
+    const mainTitle = String(outline.title || '').trim() || String(storyConfig.title || '').trim() || 'Story';
+    const subtitle = String(outline.subtitle || '').trim();
+    let generatedAt = typeof outline.generatedAt === 'string' ? Date.parse(outline.generatedAt) : NaN;
+    if (!Number.isFinite(generatedAt)) {
+        const {birthtimeMs, mtimeMs} = await fs.promises.stat(outlineFile);
+        // Older outlines and SPA imports may only have a filesystem timestamp.
+        generatedAt = birthtimeMs > 0 ? Math.min(birthtimeMs, mtimeMs) : mtimeMs;
+    }
+    return {
+        // Reading systems consistently display the first dc:title.
+        title: subtitle && subtitle !== mainTitle ? mainTitle + ': ' + subtitle : mainTitle,
+        date: new Date(generatedAt).toISOString().slice(0, 10),
+        lang: (storyConfig.language || 'en').split(/[_-]/)[0] || 'en',
+        description: String(outline.description || '').trim()
+    };
+}
+
+function buildEpubOpf(identifier, outline, metadata, images, hasCharacters) {
+    const {title, date, lang, description} = metadata;
     const modified = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
     const chapterItems = (outline.chapters || []).map(function (ch, idx) {
         const i = idx + 1;
@@ -869,7 +883,9 @@ function buildEpubOpf(identifier, outline, storyConfig, images, hasCharacters) {
         '    <dc:identifier id="bookid">' + xmlEscape(identifier) + '</dc:identifier>',
         '    <dc:title>' + xmlEscape(title) + '</dc:title>',
         '    <dc:language>' + xmlEscape(lang) + '</dc:language>',
-        (author ? '    <dc:creator>' + xmlEscape(author) + '</dc:creator>' : ''),
+        '    <dc:creator>Dreamweaver Talespin</dc:creator>',
+        '    <dc:publisher>www.stoerr.net</dc:publisher>',
+        '    <dc:date>' + date + '</dc:date>',
         (description ? '    <dc:description>' + xmlEscape(description) + '</dc:description>' : ''),
         '    <meta property="dcterms:modified">' + xmlEscape(modified) + '</meta>',
         '  </metadata>',
@@ -912,8 +928,9 @@ async function collectEpubArtwork(paths, outline) {
 
 async function ensureEpub(slug, paths, outline, storyConfig) {
     return generateOnce('epub:' + slug, async () => {
+        const metadata = await epubMetadata(outline, storyConfig, paths.outline);
         let artwork = await collectEpubArtwork(paths, outline);
-        const serialize = () => JSON.stringify({format: 1, artwork});
+        const serialize = () => JSON.stringify({format: 2, metadata, artwork});
         if (await fileExists(paths.epubFile)) {
             const previous = await fs.promises.readFile(paths.epubArtworkCache, 'utf8').catch(error => {
                 if (error.code === 'ENOENT') return null;
@@ -926,7 +943,7 @@ async function ensureEpub(slug, paths, outline, storyConfig) {
                 await ensureCover(slug, paths, storyConfig, outline);
                 artwork = await collectEpubArtwork(paths, outline);
             }
-            await buildEpub(slug, paths, outline, storyConfig, artwork);
+            await buildEpub(slug, paths, outline, storyConfig, metadata, artwork);
             await writeFileAtomic(paths.epubArtworkCache, serialize(), 'utf8');
             return paths.epubFile;
         } finally {
@@ -935,7 +952,7 @@ async function ensureEpub(slug, paths, outline, storyConfig) {
     });
 }
 
-async function buildEpub(slug, paths, outline, storyConfig, artwork) {
+async function buildEpub(slug, paths, outline, storyConfig, metadata, artwork) {
     await ensureDir(paths.base);
     await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
     await ensureDir(paths.epubDir);
@@ -1026,11 +1043,11 @@ async function buildEpub(slug, paths, outline, storyConfig, artwork) {
         const xhtml = buildEpubXhtml('Characters', storyConfig.language, '<h1>Characters</h1>\n' + characterSections.join('\n'));
         await fs.promises.writeFile(path.join(chaptersDir, 'characters.xhtml'), xhtml);
     }
-    const navXhtml = buildEpubNav(outline, hasCharacters);
+    const navXhtml = buildEpubNav(outline, metadata.title, hasCharacters);
     await fs.promises.writeFile(path.join(oebpsDir, 'nav.xhtml'), navXhtml);
-    const tocNcx = buildEpubNcx(identifier, outline, hasCharacters);
+    const tocNcx = buildEpubNcx(identifier, outline, metadata.title, hasCharacters);
     await fs.promises.writeFile(path.join(oebpsDir, 'toc.ncx'), tocNcx);
-    const opf = buildEpubOpf(identifier, outline, storyConfig, images, hasCharacters);
+    const opf = buildEpubOpf(identifier, outline, metadata, images, hasCharacters);
     await fs.promises.writeFile(path.join(oebpsDir, 'content.opf'), opf);
 
     const tmp = path.join(paths.epubDir, 'book.epub');
@@ -1938,7 +1955,8 @@ async function listStories(baseDir) {
         stories.push({
             slug: slug,
             title: outline?.title || conf.title || slug,
-            description: outline?.description || outline?.subtitle || conf.storyIdea || conf.storyPrompt || '',
+            subtitle: outline?.subtitle || '',
+            description: outline?.description || conf.storyIdea || conf.storyPrompt || '',
             coverReady: await fileExists(p.cover),
             outlineReady: Boolean(outline)
         });
@@ -1954,6 +1972,7 @@ function buildStoryListHtml(stories) {
         return '<article class="library-card"><a class="library-book" href="' + url + '/index.html">' +
             '<div class="library-jacket' + (cover ? '' : ' library-jacket-empty') + '">' + cover + '</div>' +
             '<div class="library-copy"><h2>' + xmlEscape(story.title) + '</h2>' +
+            (story.subtitle ? '<p class="library-subtitle">' + xmlEscape(story.subtitle) + '</p>' : '') +
             (story.description ? '<p class="library-description">' + xmlEscape(story.description) + '</p>' : '') +
             (!story.outlineReady ? '<p class="library-draft">Outline pending</p>' : '') +
             '</div></a></article>';
@@ -1974,6 +1993,7 @@ function buildStoryListHtml(stories) {
             .library-jacket::after{content:'';position:absolute;inset:0 auto 0 0;width:.7rem;border-radius:.2rem 0 0 .2rem;background:linear-gradient(90deg,#1819136b,#fff8e83b,#18191331);pointer-events:none}
             .library-jacket-empty{background:linear-gradient(145deg,#596858,#354539)}
             .library-copy h2{font:500 1.55rem/1.16 Georgia,serif;margin:0 0 .45rem;overflow-wrap:anywhere}
+            .library-subtitle{margin:0 0 .5rem;color:var(--soft-ink);font:italic 1.05rem/1.35 Georgia,serif;overflow-wrap:anywhere}
             .library-description,.library-draft{margin:0;color:var(--soft-ink);overflow-wrap:anywhere}
             .library-description{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;font-size:.95rem;line-height:1.45}
             .library-draft{margin-top:.65rem;font-size:.85rem}

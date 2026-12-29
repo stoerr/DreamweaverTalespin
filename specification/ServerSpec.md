@@ -185,6 +185,7 @@ Responses:
 • Generate missing chapters in sequence, using prior chapter bodies for context. Normalize repeated leading title headings and descriptions on import, generation and read. Leave existing Markdown on disk untouched.
 • Generate audio in bounded chunks. FFmpeg adds tags and available artwork before the final atomic rename. The server may prefetch the following chapter.
 • Build ZIP and EPUB downloads to temporary files, then publish and reuse completed archives. The ZIP playlist uses local filenames.
-• EPUBs include the cover, saved chapter illustrations, and a Characters section for saved character sheets. The server rebuilds a cached EPUB when its artwork changes.
+• EPUBs include the cover, saved chapter illustrations, and a Characters section for saved character sheets. The EPUB title includes the subtitle when available. The story description is stored as separate metadata. The server rebuilds a cached EPUB when its metadata or artwork changes.
+• EPUB metadata identifies Dreamweaver Talespin as the author and www.stoerr.net as the publisher. The publication date comes from the outline's generation timestamp, with the outline file's timestamp as a fallback for older stories and SPA imports.
 • Build the feed and HTTP playlist per request with the configured baseUrl or localhost and the listening port. Enclosure lengths are zero until the audio exists.
 • Import a validated version 1 story into a temporary directory, then rename it into place. Duplicate or concurrent imports return 409. Use a new slug for a new version.
