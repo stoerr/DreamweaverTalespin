@@ -90,6 +90,7 @@ const WEAVER_ROOT = path.join(__dirname, '..', 'docs');
 const WEAVER_FILES = new Map([
     ['index.html', 'text/html; charset=utf-8'],
     ['chapter-body.js', 'application/javascript; charset=utf-8'],
+    ['admin-token.js', 'application/javascript; charset=utf-8'],
     ['app.js', 'application/javascript; charset=utf-8'],
     ['createstory.js', 'application/javascript; charset=utf-8'],
     ['realtime-speech.js', 'application/javascript; charset=utf-8'],
@@ -150,7 +151,7 @@ async function handleRequest(req, res, serverConfig) {
     const parsed = new URL(req.url, 'http://localhost');
     const pathname = parsed.pathname || '/';
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (pathname === '/logs' || pathname === '/logs/') {
+    if (pathname === '/logs' || pathname === '/logs/' || pathname === '/logs/text') {
         try {
             sendResponse(res, await serveLogs(req, pathname, serverConfig.adminToken));
         } catch (error) {
@@ -246,10 +247,13 @@ async function handleRequest(req, res, serverConfig) {
 
     try {
         if (isStoryExport && method === 'GET') {
-            if (serverConfig.importToken && req.headers['x-story-import-token'] !== serverConfig.importToken) {
+            const adminAuthorized = matchesAdminToken(req.headers['x-story-admin-token'], serverConfig.adminToken);
+            if (serverConfig.importToken && req.headers['x-story-import-token'] !== serverConfig.importToken && !adminAuthorized) {
                 return sendResponse(res, {statusCode: 401, headers: {'Cache-Control': 'no-store'}, body: 'Unauthorized'});
             }
-            return sendResponse(res, await exportStoryForSpa(slug, serverConfig));
+            const result = await exportStoryForSpa(slug, serverConfig);
+            if (adminAuthorized) result.headers['X-Story-Admin-Authorized'] = 'true';
+            return sendResponse(res, result);
         }
         if (method === 'POST' && parts.length === 2) {
             const bodyBuf = await readRequestBody(req, 10 * 1024 * 1024);

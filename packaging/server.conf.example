@@ -20,7 +20,7 @@ imageModel=gpt-image-2.5-flare
 imageQuality=low
 imageSize=1008x672
 
-# Required for story uploads, manual image generation and /logs (username: logs).
+# Required for story uploads, manual image generation and /logs.
 # Leave empty to disable admin actions. Use a random token and HTTPS for remote access.
 adminToken=
 

@@ -2377,6 +2377,15 @@ const transferLink = document.getElementById('story-transfer-link');
 let transferInProgress = false;
 let transferMode = 'upload';
 let savedTransferKey = '';
+let transferTokenOrigin = '';
+
+function refreshUploadToken() {
+    let origin = '';
+    try { origin = new URL(transferURL.value.trim()).origin; } catch {}
+    if (origin === transferTokenOrigin) return;
+    transferTokenOrigin = origin;
+    transferKey.value = origin ? storyAdminToken.get(origin) : '';
+}
 
 function persistTransferSettings() {
     if (transferMode === 'load') savedTransferKey = transferKey.value;
@@ -2402,6 +2411,8 @@ function openTransferDialog(mode) {
     transferURL.value = saved.url || (window.location.pathname.startsWith('/weaver/') ? window.location.origin : '');
     savedTransferKey = saved.key || '';
     transferKey.value = loading ? savedTransferKey : '';
+    transferTokenOrigin = '';
+    if (!loading) refreshUploadToken();
     transferKey.required = !loading;
     transferId.value = saved.id || (storyTitle || '').normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -2412,7 +2423,7 @@ function openTransferDialog(mode) {
     transferKey.labels[0].textContent = loading ? 'Server key (if configured)' : 'Admin token';
     document.getElementById('story-transfer-storage-help').textContent = loading
         ? 'The URL, story ID, and server key are saved in this browser.'
-        : 'The URL and story ID are saved in this browser.';
+        : 'The URL, story ID, and verified admin token are saved in this browser.';
     const help = document.getElementById('story-transfer-help');
     if (help) {
         help.textContent = loading ? 'Loading replaces the current story in the editor.'
@@ -2427,6 +2438,9 @@ document.getElementById('load-server-story-btn')?.addEventListener('click', () =
 for (const input of [transferURL, transferKey, transferId]) {
     input.addEventListener('input', persistTransferSettings);
 }
+transferURL.addEventListener('input', () => {
+    if (transferMode === 'upload') refreshUploadToken();
+});
 transferClose.addEventListener('click', () => transferDialog.close());
 transferDialog.addEventListener('close', () => { transferKey.value = ''; });
 transferDialog.addEventListener('cancel', event => {
@@ -2440,7 +2454,7 @@ transferForm.addEventListener('submit', async event => {
     transferLink.hidden = true;
     transferLink.removeAttribute('href');
     transferStatus.textContent = '';
-    let endpoint;
+    let endpoint, serverOrigin;
     const id = transferId.value.trim();
     try {
         const base = new URL(transferURL.value.trim());
@@ -2454,6 +2468,11 @@ transferForm.addEventListener('submit', async event => {
             throw new Error('Use letters, numbers, hyphens and underscores for the story ID.');
         }
         if (!loading && !outline.length) throw new Error('Generate an outline before transferring a story.');
+        if (!loading) {
+            refreshUploadToken();
+            if (!transferKey.value.trim()) throw new Error('Enter the admin token for this server.');
+        }
+        serverOrigin = base.origin;
         endpoint = base.href.replace(/\/+$/, '') + '/stories/' + encodeURIComponent(id);
     } catch (error) {
         transferStatus.textContent = error.message;
@@ -2479,7 +2498,8 @@ transferForm.addEventListener('submit', async event => {
     });
     try {
         const headers = {};
-        if (transferKey.value) headers[loading ? 'X-Story-Import-Token' : 'X-Story-Admin-Token'] = transferKey.value;
+        const token = loading ? transferKey.value : transferKey.value.trim();
+        if (token) headers[loading ? 'X-Story-Import-Token' : 'X-Story-Admin-Token'] = token;
         const options = {
             method: loading ? 'GET' : 'POST',
             headers,
@@ -2496,6 +2516,10 @@ transferForm.addEventListener('submit', async event => {
             fetch(loading ? endpoint + '/export.json' : endpoint, options),
             deadline
         ]);
+        if (!loading && token) {
+            storyAdminToken.update(response, token, serverOrigin);
+            if (response.status === 401) transferKey.value = '';
+        }
         if (!response.ok) {
             let message = (loading ? 'Load' : 'Upload') + ' failed (HTTP ' + response.status + ').';
             if (response.status === 401) message = loading ? 'The server rejected the key.' : 'The server rejected the admin token.';
@@ -2517,7 +2541,6 @@ transferForm.addEventListener('submit', async event => {
             transferDialog.close();
             return;
         }
-        transferKey.value = '';
         transferStatus.textContent = '✓ Story uploaded successfully.';
         transferLink.href = endpoint + '/index.html';
         transferLink.hidden = false;
@@ -2549,7 +2572,8 @@ function isServerStoryExport(payload) {
             character && optionalText(character.name) && optionalText(character.description)))) &&
         state.outline.every(chapter => chapter && typeof chapter.title === 'string' &&
             [chapter.description, chapter.details, chapter.chapterText].every(optionalText)) &&
-        settings && typeof settings === 'object' && !Array.isArray(settings) && Object.values(settings).every(optionalText);
+        settings && typeof settings === 'object' && !Array.isArray(settings) &&
+        Object.entries(settings).every(([key, value]) => key === 'autoplay' ? typeof value === 'boolean' : optionalText(value));
 }
 
 function readSavedStories() {

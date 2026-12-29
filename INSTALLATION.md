@@ -90,7 +90,7 @@ The install directory (`~/DreamweaverTalespin` above) contains the program only.
    Review these fields in `server.conf`:
    - `port`: listen port (example: `3100`).
    - `baseUrl`: public URL of the server, used in feeds and links. Must match the port, e.g. `http://localhost:3100`.
-   - `adminToken` enables story uploads, manual image generation, and the direct-access `/logs` viewer. Generate a random token (for example with `openssl rand -hex 32`) and use HTTPS for remote access. Sign in to `/logs` as `logs` with that token to see recent lines from `logs/dreamweaver.log`. An empty token disables these actions. Existing installations must set `adminToken` and restart the server to enable them.
+   - `adminToken` enables story uploads, manual image generation, and the direct-access `/logs` viewer. Generate a random token (for example with `openssl rand -hex 32`) and use HTTPS for remote access. The browser remembers the verified token in local storage and shares it between admin tools on the same origin. A SPA hosted on a different origin remembers the token separately. An empty token disables admin actions.
    - `importToken` is an optional, separate read-only key for **Load from Server**. Configuring it enables cross-origin loading. With an empty key, the SPA hosted on the story server can load stories directly.
    - `storiesDir`: where stories are stored (default `./stories`, relative to this directory).
    - `chatModel`, `ttsModel`, `imageModel`, `voice`: OpenAI models and voice used for generation. The example sets `chatModel=gpt-6.2-sol` and `imageModel=gpt-image-2.5-flare`. Use models your API key has access to.

@@ -44,6 +44,7 @@
             <includes>
                 <include>index.html</include>
                 <include>app.js</include>
+                <include>admin-token.js</include>
                 <include>chapter-body.js</include>
                 <include>createstory.js</include>
                 <include>realtime-speech.js</include>

@@ -930,7 +930,7 @@ async function ensureEpub(slug, paths, outline, storyConfig) {
     return generateOnce('epub:' + slug, async () => {
         const metadata = await epubMetadata(outline, storyConfig, paths.outline);
         let artwork = await collectEpubArtwork(paths, outline);
-        const serialize = () => JSON.stringify({format: 2, metadata, artwork});
+        const serialize = () => JSON.stringify({format: 3, metadata, artwork});
         if (await fileExists(paths.epubFile)) {
             const previous = await fs.promises.readFile(paths.epubArtworkCache, 'utf8').catch(error => {
                 if (error.code === 'ENOENT') return null;
@@ -989,6 +989,7 @@ async function buildEpub(slug, paths, outline, storyConfig, metadata, artwork) {
         'h1 { font-size: 1.6em; margin-top: 0.6em; }',
         'h2 { font-size: 1.3em; margin-top: 1em; }',
         'p { margin: 0 0 1em 0; }',
+        '.chapter-description { margin: 1em 8%; font-family: sans-serif; font-style: italic; }',
         'figure { margin: 0 0 1em; break-inside: avoid; }',
         'figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }'
     ].join('\n');
@@ -1018,12 +1019,15 @@ async function buildEpub(slug, paths, outline, storyConfig, metadata, artwork) {
         const padded = String(idx).padStart(3, '0');
         const chapterInfo = outline.chapters[j] || {};
         const chapterTitle = chapterInfo.chaptertitle || chapterInfo.title || ('Chapter ' + idx);
+        const description = (chapterInfo.chaptershortdescription || chapterInfo.description || '').trim();
         const asset = artwork.chapters[j];
         const image = asset ? await embedImage(asset.file, 'chapter-art-' + idx, 'chapter-' + padded, true) : null;
-        const cleaned = await readChapter(paths, idx, outline, false);
+        const markdown = await fs.promises.readFile(paths.chapterFile(idx), 'utf8');
+        const cleaned = normalizeChapterBody(markdown, chapterTitle, description);
         const body = [
             '<h1>' + xmlEscape('Chapter ' + idx + ': ' + chapterTitle) + '</h1>',
             image ? illustration(image, chapterTitle) : '',
+            description ? '<blockquote class="chapter-description">' + markdownToXhtmlBody(description) + '</blockquote>' : '',
             markdownToXhtmlBody(cleaned)
         ].join('\n');
         const xhtml = buildEpubXhtml(chapterTitle, storyConfig.language, body);
@@ -1200,7 +1204,8 @@ function ensureCover(slug, paths, storyConfig, outline, {regenerate = false, cha
         if (characters.length) {
             meta.push('Use the attached character sheets as visual references for any characters you depict. ' +
                 'They match the numbered descriptions below in order. If an image contains a grid of sheets, read it left to right and top to bottom. ' +
-                'Compose a single cover scene. Show only the characters that suit the scene.');
+                'Compose a single cover scene. ' +
+                'Show only the characters that suit the scene - it is more important that the scene conveys the story\'s mood and themes.');
             meta.push(...characters.map((character, index) =>
                 (index + 1) + '. ' + [character.name, character.description].filter(Boolean).join(': ')));
         }
@@ -1522,8 +1527,8 @@ const ARTWORK_ZOOM_SCRIPT = `
 const IMAGE_PROMPT_DIALOG_HTML = '<dialog id="image-prompt-dialog" class="rounded shadow p-3" aria-labelledby="image-prompt-title">' +
         '<form method="dialog">' +
         '<h2 id="image-prompt-title" class="h5"></h2>' +
-        '<label for="image-admin-token" class="form-label">Admin token</label>' +
-        '<input id="image-admin-token" class="form-control mb-3" type="password" required autocomplete="off" autofocus>' +
+        '<div data-admin-token-field><label for="image-admin-token" class="form-label">Admin token</label>' +
+        '<input id="image-admin-token" class="form-control mb-3" type="password" required autocomplete="off"></div>' +
         '<div data-optional-prompt>' +
         '<label for="image-prompt" class="form-label">Additional prompt (optional)</label>' +
         '<textarea id="image-prompt" class="form-control" rows="3" maxlength="' + MAX_IMAGE_CHANGES + '"></textarea></div>' +
@@ -1534,11 +1539,17 @@ const IMAGE_PROMPT_DIALOG_SCRIPT = `
     const promptDialog = document.getElementById('image-prompt-dialog');
     const promptInput = promptDialog?.querySelector('textarea');
     const adminInput = promptDialog?.querySelector('input[type="password"]');
+    let savedAdminToken;
     let confirmPrompt;
-    function openAdminDialog(title, draft, submit) {
+    function openAdminDialog(title, draft, submit, buttonLabel = 'Generate', tokenLabel = 'Admin token') {
         promptDialog.querySelector('h2').textContent = title;
+        promptDialog.querySelector('[type="submit"]').textContent = buttonLabel;
+        adminInput.labels[0].textContent = tokenLabel;
         promptDialog.querySelector('[data-optional-prompt]').hidden = draft === null;
         promptInput.value = draft ?? '';
+        savedAdminToken = storyAdminToken.get();
+        adminInput.closest('[data-admin-token-field]').hidden = Boolean(savedAdminToken);
+        adminInput.disabled = Boolean(savedAdminToken);
         adminInput.value = '';
         confirmPrompt = submit;
         promptDialog.showModal();
@@ -1548,7 +1559,7 @@ const IMAGE_PROMPT_DIALOG_SCRIPT = `
         promptDialog.addEventListener('close', () => { adminInput.value = ''; });
         promptDialog.querySelector('form').addEventListener('submit', event => {
             event.preventDefault();
-            const token = adminInput.value.trim();
+            const token = savedAdminToken || adminInput.value.trim();
             if (!token) {
                 adminInput.value = '';
                 adminInput.reportValidity();
@@ -1654,6 +1665,7 @@ const CHAPTER_IMAGE_SCRIPT = `
                     options.body = JSON.stringify({changes: changes.trim()});
                 }
                 const response = await fetch(chapter ? endpoint + '/' + chapter.index : endpoint, options);
+                storyAdminToken.update(response, token);
                 if ([401, 403, 409].includes(response.status)) {
                     status.textContent = await response.text();
                     setBusy(false);
@@ -1727,7 +1739,7 @@ const STORY_DETAIL_CSS = `
     }
 `;
 
-function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce) {
+function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce, exportProtected) {
     var safeSlug = xmlEscape(slug);
     var base = (baseUrl || '').replace(/\/+$/, '');
     var coverPath = '/stories/' + safeSlug + '/cover.jpg';
@@ -1808,7 +1820,10 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
     const artworkDialog = coverHtml ? ARTWORK_DIALOG_HTML : '';
     const chapterControls = chapterImages.length ? '<button id="generate-chapter-images" class="btn story-secondary btn-sm" type="button" disabled>' +
         (chapterImages.every(Boolean) ? 'Regenerate chapter images' : 'Generate chapter images') + '</button>' : '';
-    const promptDialog = hasOutline ? IMAGE_PROMPT_DIALOG_HTML : '';
+    const promptDialog = hasOutline || exportProtected ? IMAGE_PROMPT_DIALOG_HTML : '';
+    const exportLink = exportProtected
+        ? '<button id="export-story-json" class="btn btn-link story-link p-0 small" type="button">Download story JSON</button>'
+        : '<a class="story-link" href="' + storyPath + '/export.json" download="' + safeSlug + '.json">Download story JSON</a>';
 
     var socialMeta = '';
     if (hasCover) {
@@ -1850,22 +1865,24 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         coverStatus +
         (chapterControls ? '<p id="chapter-image-status" class="text-muted small mb-0" role="status"></p>' : '') +
         '<p id="status" class="story-muted small" role="status"></p>' +
-        (hasOutline ? '<details class="story-tools"><summary>Story tools</summary>' +
-            '<div class="story-links">' + coverControls + chapterControls + '</div>' +
-            '<div class="story-links small">' +
-            '<a class="story-link" href="' + storyPath + '/outline.json">Outline JSON</a>' +
+        '<details class="story-tools"><summary>Story tools</summary>' +
+        (hasOutline ? '<div class="story-links">' + coverControls + chapterControls + '</div>' : '') +
+        '<div class="story-links small">' + exportLink +
+        (hasOutline ?
             '<a class="story-link" href="' + storyPath + '/feed.rss">RSS feed</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
-            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a></div>' +
-            (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
-            (storyIdea && outline.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +
-            '</details>' : '') +
+            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' : '') +
+        '</div>' +
+        (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
+        (storyIdea && outline?.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +
+        '</details>' +
         '</div></header>' +
         chapterSection +
         charactersHtml +
         '</main>' +
         artworkDialog +
         promptDialog +
+        '<script nonce="' + nonce + '" src="/weaver/admin-token.js"></script>' +
         '<script nonce="' + nonce + '">' +
         '(function(){' +
         'var slug="' + safeSlug + '";' +
@@ -1875,7 +1892,44 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         'function poll(){setStatus("Generating outline...","text-info");fetch("/stories/"+slug+"/outline.json").then(function(r){if(r.status===200){r.json().then(function(){location.reload();});return;}if(r.status===202){setTimeout(poll,1500);return;}setStatus("Failed: "+r.status+" "+r.statusText,"text-danger");}).catch(function(e){setStatus("Error: "+e.message,"text-danger");});}' +
         'if(btn){btn.addEventListener("click",function(){poll();});}' +
         IMAGE_PROMPT_DIALOG_SCRIPT +
-        `document.querySelectorAll('[data-image-generation]').forEach(container => {
+        `const exportButton = document.getElementById('export-story-json');
+        async function downloadStory(token, savedAdmin = false) {
+            exportButton.disabled = true;
+            setStatus('Preparing story JSON…');
+            try {
+                const response = await fetch('/stories/' + slug + '/export.json', {
+                    headers: savedAdmin
+                        ? {'X-Story-Admin-Token': token}
+                        : {'X-Story-Admin-Token': token, 'X-Story-Import-Token': token},
+                    credentials: 'omit',
+                    redirect: 'error'
+                });
+                if (savedAdmin || response.headers.get('X-Story-Admin-Authorized') === 'true') {
+                    storyAdminToken.update(response, token);
+                }
+                if (!response.ok) throw new Error(response.status === 401
+                    ? 'The server rejected the key.' : 'Could not download the story JSON.');
+                const url = URL.createObjectURL(await response.blob());
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = slug + '.json';
+                document.body.append(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setStatus('');
+            } catch (error) {
+                setStatus(error.message, 'text-danger');
+            } finally {
+                exportButton.disabled = false;
+            }
+        }
+        exportButton?.addEventListener('click', () => {
+            const token = storyAdminToken.get();
+            if (token) downloadStory(token, true);
+            else openAdminDialog('Download story JSON', null, key => downloadStory(key), 'Download', 'Server key or admin token');
+        });
+        document.querySelectorAll('[data-image-generation]').forEach(container => {
             const regenerate = container.querySelector('[data-regenerate-image]');
             const preview = container.querySelector('.artwork-zoom');
             const image = preview.querySelector('img');
@@ -1933,6 +1987,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                         options.body = JSON.stringify({changes: changes.trim()});
                     }
                     const response = await fetch(imageGeneration, options);
+                    storyAdminToken.update(response, token);
                     if ([401, 403].includes(response.status)) {
                         status.textContent = await response.text();
                         regenerate.disabled = false;
@@ -1973,7 +2028,10 @@ function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
         '<title>Chapter ' + idx + '</title>' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
         '<script nonce="' + nonce + '" src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>' +
+        '<script nonce="' + nonce + '" src="/weaver/chapter-body.js"></script>' +
+        '<script nonce="' + nonce + '" src="/weaver/admin-token.js"></script>' +
         '<style>body{background:#f8fafc;} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} .chapter-body h1{font-size:1.6rem;margin-bottom:1rem;} .chapter-body p{line-height:1.7;}' +
+        '.chapter-description{margin:1em 8%;font:italic 1.05rem/1.6 sans-serif;white-space:pre-line}' +
         ARTWORK_ZOOM_CSS + '</style>' +
         '</head><body>' +
         '<div class="container py-4">' +
@@ -1986,6 +2044,7 @@ function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
         '<div id="status" class="text-muted mb-2 small">Loading chapter...</div>' +
         '<div class="mb-3">' + renderChapterImage(safeSlug, idx, imageVersion) +
         renderChapterImageButton(idx, imageVersion) + renderChapterImageStatus(idx) + '</div>' +
+        '<blockquote id="chapter-description" class="chapter-description" hidden></blockquote>' +
         '<div id="chapter-content" class="chapter-body"></div>' +
         '</div>' +
         '</div>' +
@@ -2003,8 +2062,21 @@ function buildChapterHtml(slug, chapterIndex, imageVersion, nonce) {
         'function updateNav(outline){if(!outline||!outline.chapters)return;var total=outline.chapters.length; if(idx>=total) {nextLink.classList.add("disabled"); nextLink.href="#";} else {nextLink.classList.remove("disabled"); nextLink.href="/stories/"+slug+"/chapters/"+(idx+1)+".html";} var ch=outline.chapters[idx-1]; if(ch){titleEl.textContent="Chapter "+idx+": "+(ch.chaptertitle||ch.title||"");}}' +
         'function loadMarkdown(){setStatus("Generating chapter content...","text-info");return fetch("/stories/"+slug+"/chapters/"+idx+".md").then(function(r){if(r.status===200)return r.text();if(r.status===202){setStatus("Chapter is being generated...","text-info");return new Promise(function(res){setTimeout(function(){loadMarkdown().then(res);},1500);});}throw new Error("Failed to load chapter: "+r.status);});}' +
         IMAGE_PROMPT_DIALOG_SCRIPT + ARTWORK_ZOOM_SCRIPT + CHAPTER_IMAGE_SCRIPT +
-        'loadOutline().then(function(out){updateNav(out);loadChapterImages(openAdminDialog);}).catch(function(e){setStatus(e.message,"text-danger");});' +
-        'loadMarkdown().then(function(md){setStatus("","text-muted");contentEl.innerHTML=marked.parse(md);}).catch(function(e){setStatus(e.message,"text-danger");});' +
+        `const outlineLoading = loadOutline().then(outline => {
+            updateNav(outline);
+            loadChapterImages(openAdminDialog);
+            return outline;
+        }).catch(() => null);
+        Promise.all([outlineLoading, loadMarkdown()]).then(([outline, markdown]) => {
+            const chapter = outline?.chapters?.[idx - 1];
+            const description = chapter?.chaptershortdescription || chapter?.description || '';
+            const quote = document.getElementById('chapter-description');
+            quote.textContent = description;
+            quote.hidden = !description.trim();
+            const title = chapter?.chaptertitle || chapter?.title || 'Chapter ' + idx;
+            setStatus('', 'text-muted');
+            contentEl.innerHTML = marked.parse(chapter ? normalizeChapterBody(markdown, title, description) : markdown);
+        }).catch(error => setStatus(error.message, 'text-danger'));` +
         '})();' +
         '</script>' +
         '</body></html>';
@@ -2036,8 +2108,7 @@ async function listStories(baseDir) {
         stories.push({
             slug: slug,
             title: outline?.title || conf.title || slug,
-            subtitle: outline?.subtitle || '',
-            description: outline?.description || conf.storyIdea || conf.storyPrompt || '',
+            subtitle: outline?.subtitle || conf.subtitle || '',
             coverReady: await fileExists(p.cover),
             outlineReady: Boolean(outline)
         });
@@ -2054,7 +2125,6 @@ function buildStoryListHtml(stories) {
             '<div class="library-jacket' + (cover ? '' : ' library-jacket-empty') + '">' + cover + '</div>' +
             '<div class="library-copy"><h2>' + xmlEscape(story.title) + '</h2>' +
             (story.subtitle ? '<p class="library-subtitle">' + xmlEscape(story.subtitle) + '</p>' : '') +
-            (story.description ? '<p class="library-description">' + xmlEscape(story.description) + '</p>' : '') +
             (!story.outlineReady ? '<p class="library-draft">Outline pending</p>' : '') +
             '</div></a></article>';
     }).join('');
@@ -2075,9 +2145,7 @@ function buildStoryListHtml(stories) {
             .library-jacket-empty{background:linear-gradient(145deg,#596858,#354539)}
             .library-copy h2{font:500 1.55rem/1.16 Georgia,serif;margin:0 0 .45rem;overflow-wrap:anywhere}
             .library-subtitle{margin:0 0 .5rem;color:var(--soft-ink);font:italic 1.05rem/1.35 Georgia,serif;overflow-wrap:anywhere}
-            .library-description,.library-draft{margin:0;color:var(--soft-ink);overflow-wrap:anywhere}
-            .library-description{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;font-size:.95rem;line-height:1.45}
-            .library-draft{margin-top:.65rem;font-size:.85rem}
+            .library-draft{margin:.65rem 0 0;color:var(--soft-ink);font-size:.85rem;overflow-wrap:anywhere}
         ` + '</style>' +
         '</head><body>' +
         '<main class="story-page"><header class="library-header"><h1 class="story-heading">Stories</h1>' +
@@ -2113,7 +2181,8 @@ async function serveStoryIndex(slug, serverConfig) {
     }));
     const chapterImages = await Promise.all((outline?.chapters || []).map((_, index) => getImageVersion(paths.chapterImage(index + 1))));
     const nonce = randomBytes(18).toString('base64');
-    const html = buildIndexHtml(slug, storyConfig, outline, coverVersion, characterPreviews, chapterImages, serverConfig.baseUrl, nonce);
+    const html = buildIndexHtml(slug, storyConfig, outline, coverVersion, characterPreviews, chapterImages,
+        serverConfig.baseUrl, nonce, Boolean(serverConfig.importToken));
     return buildHtmlResponse(html, nonce);
 }
 
@@ -2137,6 +2206,15 @@ async function serveStoryList(serverConfig) {
     return buildHtmlResponse(html);
 }
 
+function spaPreferences(settings = {}) {
+    const preferences = {};
+    for (const key of ['outlineModel', 'browserVoice', 'openaiTTSModel', 'openaiVoice', 'openaiInstructions']) {
+        if (typeof settings[key] === 'string' || settings[key] === null) preferences[key] = settings[key];
+    }
+    if (typeof settings.autoplay === 'boolean') preferences.autoplay = settings.autoplay;
+    return preferences;
+}
+
 async function exportStoryForSpa(slug, serverConfig) {
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
     const raw = await loadStoryConfig(paths);
@@ -2154,23 +2232,29 @@ async function exportStoryForSpa(slug, serverConfig) {
         const chapterText = normalizeChapterBody(markdown, title, description);
         chapters.push({title, description, details: chapter.chapterdetails || chapter.details || '', chapterText: chapterText || null});
     }
-    const settings = {storyPrompt: config.storyIdea || outline?.storyIdea || ''};
+    const settings = {storyPrompt: config.storyIdea || outline?.storyIdea || '', ...spaPreferences(raw.spaSettings || {})};
     const language = config.language || outline?.language;
     if (language) settings.language = language;
-    if (raw.outlinePrompt) settings.outlineSystemPrompt = raw.outlinePrompt;
-    if (raw.chapterPrompt) settings.chapterSystemPrompt = raw.chapterPrompt;
-    if (raw.model || raw.chatModel) settings.chapterModel = config.model;
+    if (raw.outlinePrompt || outline?.outlinePrompt) settings.outlineSystemPrompt = raw.outlinePrompt || outline.outlinePrompt;
+    if (raw.chapterPrompt || outline?.chapterPrompt) settings.chapterSystemPrompt = raw.chapterPrompt || outline.chapterPrompt;
+    if (raw.model || raw.chatModel || outline?.model) settings.chapterModel = raw.model || raw.chatModel || outline.model;
+    if (!Object.hasOwn(settings, 'openaiTTSModel') && raw.ttsModel) settings.openaiTTSModel = config.ttsModel;
+    if (!Object.hasOwn(settings, 'openaiVoice') && raw.voice) settings.openaiVoice = config.voice;
+    if (!Object.hasOwn(settings, 'openaiInstructions') && raw.ttsInstructions) settings.openaiInstructions = raw.ttsInstructions;
+    const selectedIndex = raw.spaSelectedIndex;
 
     const response = buildOutlineResponse(JSON.stringify({
         version: 1,
+        exportedAt: new Date().toISOString(),
         settings,
         storyState: {
             storyTitle: outline?.title || config.title || slug,
-            storySubtitle: outline?.subtitle || null,
-            storyDescription: outline?.description || null,
+            storySubtitle: outline?.subtitle || raw.subtitle || null,
+            storyDescription: outline?.description || raw.description || null,
             storyCharacters: storyCharacters(outline),
             outline: chapters,
-            selectedIndex: chapters.length ? 0 : null
+            selectedIndex: selectedIndex === null || (Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < chapters.length)
+                ? selectedIndex : (chapters.length ? 0 : null)
         },
         readingPosition: null
     }));
@@ -2233,8 +2317,12 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         chapterPrompt: settings.chapterSystemPrompt || serverConfig.chapterPrompt || DEFAULT_CHAPTER_PROMPT,
         ttsModel: (!useServerSpeech && settings.openaiTTSModel) || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
         voice: (!useServerSpeech && settings.openaiVoice) || serverConfig.voice || DEFAULT_VOICE,
-        ttsInstructions: settings.openaiInstructions || ''
+        ttsInstructions: settings.openaiInstructions || '',
+        spaSettings: spaPreferences(settings)
     };
+    if (state.selectedIndex === null || (Number.isInteger(state.selectedIndex) && state.selectedIndex >= 0 && state.selectedIndex < outline.chapters.length)) {
+        config.spaSelectedIndex = state.selectedIndex;
+    }
 
     // A competing import must receive 409, never share the first caller's 201.
     const key = 'import:' + slug;

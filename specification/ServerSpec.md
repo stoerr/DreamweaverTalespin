@@ -71,18 +71,18 @@ Story-specific endpoints are under /stories/{slug}/….
     • 409 Conflict if story already exists.
 
 2.0 Export story to the SPA
-• GET /stories/{slug}/export.json returns the version 1 SPA export with the saved story settings, outline, character descriptions, and available chapter texts. A story with only a config can be loaded as a draft. The endpoint does not generate an outline or chapter text.
-• If importToken is configured, send it in the X-Story-Import-Token header. Cross-origin GET and OPTIONS are available in that configuration. Without a token, the SPA hosted on the same origin can load stories directly.
+• GET /stories/{slug}/export.json returns the version 1 SPA export with the export timestamp, saved settings, outline, character descriptions, and available chapter texts. The Story tools menu offers the same JSON as a download. A story with only a config can be loaded as a draft. The endpoint does not generate an outline or chapter text.
+• If importToken is configured, send it in the X-Story-Import-Token header. Same-origin downloads also accept X-Story-Admin-Token. Cross-origin loading remains available with the secondary read key.
 • 401 Unauthorized if a configured key is missing or incorrect. 404 Not Found if the story does not exist.
 
 2.0 Global story index
 • GET /storyindex.html (or /storyindex)
-    • 200 OK + text/html: lists all stories discovered under stories/{slug}/ that contain a config.json, showing title, language, story idea, and whether the outline exists. Links into each /stories/{slug}/index.html. Shows existing cover thumbnails without initiating generation for stories that lack covers.
+    • 200 OK + text/html: lists all stories discovered under stories/{slug}/ that contain a config.json, showing title, subtitle when available, and whether the outline exists. Links into each /stories/{slug}/index.html. Shows existing cover thumbnails without initiating generation for stories that lack covers.
 
 2.0 Server log viewer
 • GET or HEAD /logs redirects to /logs/ when enabled. The viewer has no links from other pages.
-• `adminToken` in `server.conf` enables the viewer. HTTP Basic authentication uses the username `logs` and the admin token as its password. Use HTTPS for remote access.
-• A successful GET renders up to 250 recent lines from `logs/dreamweaver.log`, reading at most 128 KiB. An empty token returns 404. Missing or invalid credentials return 401. Responses are marked for no caching and no indexing.
+• `adminToken` in `server.conf` enables the viewer. The browser uses its saved admin token or asks for it on first use. GET /logs/text requires X-Story-Admin-Token or HTTP Basic credentials with the username `logs`. Use HTTPS for remote access.
+• A successful GET /logs/text returns up to 250 recent lines from `logs/dreamweaver.log`, reading at most 128 KiB. An empty server token returns 404. Missing or invalid credentials for the log text return 401. Responses are marked for no caching and no indexing.
 
 2.0 Story landing page
 • GET /stories/{slug}/ (or /stories/{slug}/index.html)
@@ -175,6 +175,7 @@ Responses:
 
 2.11 Administrative requests
 • Story uploads and explicitly requested cover, character sheet, and chapter image generation require the configured adminToken in the X-Story-Admin-Token header. These POST requests return 401 for a missing or incorrect token and 403 if no admin token is configured.
+• The browser stores a verified admin token in local storage and reuses it across the artwork dialogs, story uploads, and log viewer on the same origin. A rejected saved token is cleared. A SPA hosted on a different origin remembers a separate token for each target server origin.
 • Public story reads, artwork status polling, and lazy image, EPUB, MP3, and ZIP generation remain available without an admin token.
 
 ⸻
