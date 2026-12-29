@@ -4,7 +4,7 @@ name: Release
 # 1. create branch release/vX.Y.Z from develop
 # 2. release:prepare on it (release commit + tag vX.Y.Z + next SNAPSHOT commit), nothing deployed yet
 # 3. push the branch and the tag, then release:perform deploys the zip to GitHub Packages
-# 4. only if that succeeded: deploy the release tag to IONOS and open a PR to merge the version changes into develop
+# 4. only if that succeeded: deploy the release tag to IONOS and Pages, and open a PR to squash-merge the version changes into develop
 on:
   workflow_dispatch:
     inputs:
@@ -127,6 +127,8 @@ jobs:
     needs: release
     permissions:
       contents: read
+      pages: write
+      id-token: write
     uses: ./.github/workflows/deploy-ionos.yml
     with:
       checkout_ref: refs/tags/v${{ needs.release.outputs.version }}
@@ -159,7 +161,7 @@ jobs:
             --body "Automated release v$RELEASE_VERSION. The tag v$RELEASE_VERSION is on the release commit and the zip is deployed to GitHub Packages.")
           # Mergeability is computed asynchronously. Auto-merge lets CodeQL finish after this job exits.
           for attempt in 1 2 3; do
-            if gh pr merge "$pr_url" --auto --merge --delete-branch; then
+            if gh pr merge "$pr_url" --auto --squash --delete-branch; then
               exit 0
             fi
             echo "Merge not possible yet (attempt $attempt), waiting."

@@ -2,8 +2,8 @@ name: Set version
 
 # Run manually on the branch to change. Sets the pom version to the given
 # version with -SNAPSHOT appended (e.g. input 1.2.0 -> 1.2.0-SNAPSHOT).
-# On develop the change goes through a PR (set-version/X -> develop, merged
-# with a merge commit). On any other branch it is committed and pushed
+# On develop the change goes through a squash-merged PR (set-version/X -> develop).
+# On any other branch it is committed and pushed
 # directly. Does not tag or deploy; use the Release workflow for that.
 on:
   workflow_dispatch:
@@ -68,7 +68,7 @@ jobs:
             --title "Set version to $NEW_VERSION" \
             --body "Sets the pom version to $NEW_VERSION."
           for attempt in 1 2 3 4 5 6; do
-            if gh pr merge "$TARGET" --merge --delete-branch; then
+            if gh pr merge "$TARGET" --squash --delete-branch; then
               exit 0
             fi
             echo "Merge not possible yet (attempt $attempt), waiting."

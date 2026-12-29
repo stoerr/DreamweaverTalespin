@@ -16,6 +16,8 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: deploy-ionos
@@ -23,6 +25,8 @@ concurrency:
 
 jobs:
   deploy:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     environment: ionos
     timeout-minutes: 15
@@ -73,3 +77,9 @@ jobs:
 
           rsync -avz -e "ssh -F $ssh_dir/ssh_config" bin docs storyserver ionos-deploy:storyteller/
           ssh -F "$ssh_dir/ssh_config" ionos-deploy bin/restartjobs.sh dreamweavertalespin
+
+  pages:
+    needs: deploy
+    uses: ./.github/workflows/deploy-pages.yml
+    with:
+      checkout_ref: ${{ inputs.checkout_ref || github.sha }}
