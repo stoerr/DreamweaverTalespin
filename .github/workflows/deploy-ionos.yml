@@ -1,0 +1,64 @@
+name: Deploy to IONOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ionos
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ionos
+    timeout-minutes: 15
+    steps:
+      - name: Check out develop
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/develop
+          persist-credentials: false
+
+      - name: Deploy and restart the story server
+        env:
+          IONOS_HOST: ${{ vars.IONOS_HOST }}
+          IONOS_USER: ${{ vars.IONOS_USER || 'hps' }}
+          IONOS_SSH_PRIVATE_KEY: ${{ secrets.IONOS_SSH_PRIVATE_KEY }}
+          IONOS_KNOWN_HOSTS: ${{ secrets.IONOS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$IONOS_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+            echo '::error::Set IONOS_HOST to the SSH hostname or IPv4 address.'
+            exit 1
+          fi
+          if [[ ! "$IONOS_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+            echo '::error::Set IONOS_USER to a valid SSH login name.'
+            exit 1
+          fi
+          : "${IONOS_SSH_PRIVATE_KEY:?Set IONOS_SSH_PRIVATE_KEY in the ionos environment}"
+          : "${IONOS_KNOWN_HOSTS:?Set IONOS_KNOWN_HOSTS in the ionos environment}"
+
+          umask 077
+          ssh_dir=$(mktemp -d /tmp/dreamweaver-deploy.XXXXXX)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$IONOS_SSH_PRIVATE_KEY" > "$ssh_dir/identity"
+          printf '%s\n' "$IONOS_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset IONOS_SSH_PRIVATE_KEY IONOS_KNOWN_HOSTS
+          cat > "$ssh_dir/ssh_config" <<EOF
+          Host ionos-deploy
+            HostName $IONOS_HOST
+            User $IONOS_USER
+            IdentityFile $ssh_dir/identity
+            UserKnownHostsFile $ssh_dir/known_hosts
+            GlobalKnownHostsFile /dev/null
+            StrictHostKeyChecking yes
+            IdentitiesOnly yes
+            BatchMode yes
+            ConnectTimeout 15
+          EOF
+
+          rsync -avz -e "ssh -F $ssh_dir/ssh_config" bin docs storyserver ionos-deploy:storyteller/
+          ssh -F "$ssh_dir/ssh_config" ionos-deploy bin/restartjobs.sh dreamweavertalespin

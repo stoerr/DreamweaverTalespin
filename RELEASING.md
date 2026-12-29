@@ -16,6 +16,13 @@ For maintainers. Releases are built and deployed by GitHub Actions. Do not run `
 
 Each failure point exits with its own code (30–33) so the failing step is identifiable from the log.
 
+## Deploy to IONOS
+
+1. In GitHub, create an environment named `ionos`. Set `IONOS_HOST` to the actual SSH hostname or IPv4 address. Set `IONOS_USER` to the SSH login name if it differs from `hps`. The workflow uses port 22.
+2. Create a dedicated SSH key for the workflow that can be used without a passphrase. Append the public key to `~/.ssh/authorized_keys` for that user on IONOS. Save the private key as the environment secret `IONOS_SSH_PRIVATE_KEY`.
+3. Save the verified IONOS host key as a complete `known_hosts` entry in the environment secret `IONOS_KNOWN_HOSTS`. The entry must match `IONOS_HOST`. Use the host key from a trusted source, such as a previously verified local `known_hosts` entry. SSH rejects a missing or changed host key.
+4. Open Actions → **Deploy to IONOS** → **Run workflow**. The workflow checks out `develop`, syncs `bin/`, `docs/`, and `storyserver/` into `storyteller/` in the SSH user's home directory, and runs `bin/restartjobs.sh dreamweavertalespin` after the sync succeeds. The live `server.conf`, stories, and logs are preserved. No Maven build, version change, tag, or package publish is involved.
+
 ## Testing a release
 
 Smoke test the release both from the code and from the published package. Use a fresh `mktemp -d` directory for each step and never reuse a previous one. Export `OPENAI_API_KEY` in the shell first. Do not print its value.
