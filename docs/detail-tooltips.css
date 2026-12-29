@@ -20,6 +20,14 @@
     max-height: 85dvh;
 }
 
+.chat-tool-tooltip {
+    --bs-tooltip-max-width: min(54rem, calc(100vw - 2rem));
+}
+
+.chat-tool-tooltip .tooltip-inner {
+    font-family: var(--bs-font-monospace, monospace);
+}
+
 .story-details-text {
     margin-top: .5rem;
     overflow-wrap: anywhere;
