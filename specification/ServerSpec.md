@@ -104,7 +104,7 @@ Responses:
 {n} is 1-based, non-padded; server maps to chapters/NNN.md.
 
 Responses:
-• 200 OK + text/markdown body: content of chapters/NNN.md.
+• 200 OK with `Content-Type: text/markdown; charset=utf-8` and the content of chapters/NNN.md.
 •	404 Not Found if {slug} or requested chapter index is outside the outline.
 
 2.3 Chapter audio
@@ -168,8 +168,10 @@ Responses:
 2.10 Chapter illustrations
 • GET or HEAD /stories/{slug}/chapters/{n}.jpg
 • Returns 200 with image/jpeg when an illustration exists, 202 when the first illustration is pending, or 404 for an unknown chapter or unavailable image. Both methods only read artwork or its status.
-• Chapter image generation starts only when requested from the story page. Once the character sheets are ready, POST /stories/{slug}/chapter-image-generation with X-Story-Action set to generate-chapter-images starts a background batch. It uses each chapter's outline, an excerpt of any available chapter text, and the same character sheet references across the batch. Existing images remain visible until their JPEG replacements are ready.
+• Chapter image generation starts on request. Once the character sheets are ready, POST /stories/{slug}/chapter-image-generation with X-Story-Action set to generate-chapter-images starts a background batch. It uses each chapter's outline, an excerpt of any available chapter text, and the same character sheet references across the batch. Existing images remain visible until their JPEG replacements are ready.
+• Each chapter has its own generation button in the story overview and chapter reader. POST /stories/{slug}/chapter-image-generation/{n} with X-Story-Action set to regenerate-chapter-image queues just that chapter and accepts an optional JSON `changes` prompt. It shares the batch's background queue and character references.
 • GET /stories/{slug}/chapter-image-generation returns the pending chapter numbers and the available image versions for the story.
+• In the story overview and chapter reader, click an illustration to enlarge it to fit the browser window while preserving its aspect ratio. Click again or press Escape to close it.
 
 2.11 Administrative requests
 • Story uploads and explicitly requested cover, character sheet, and chapter image generation require the configured adminToken in the X-Story-Admin-Token header. These POST requests return 401 for a missing or incorrect token and 403 if no admin token is configured.

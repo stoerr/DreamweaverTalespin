@@ -290,6 +290,12 @@ async function handleRequest(req, res, serverConfig) {
             }
             return sendResponse(res, await serveChapterImageGeneration(slug, serverConfig, method));
         }
+        if (method === 'POST' && parts.length === 4 && parts[2] === 'chapter-image-generation' && /^\d+$/.test(parts[3])) {
+            const index = Number(parts[3]);
+            if (!Number.isSafeInteger(index) || index < 1) return sendResponse(res, {statusCode: 404});
+            return await respondToImageGeneration(req, res, 'regenerate-chapter-image',
+                changes => serveChapterImageGeneration(slug, serverConfig, method, index, changes));
+        }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'characters') {
             const result = await serveCharacterSheet(slug, parts[3], serverConfig, method);
             return sendResponse(res, result);
