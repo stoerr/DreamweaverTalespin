@@ -78,64 +78,6 @@ async function callOpenAI(apiKey, messages, opts = {}) {
 }
 
 /**
- * Parse outline text (JSON or fallback to legacy format) into structured data
- * @param {string} text - Raw outline text from AI (JSON or legacy line format)
- * @returns {{title: string|null, subtitle: string|null, description: string|null, storyDetails: string|null, characters: Array<{name: string, description: string, characterDetails?: string}>|null, chapters: Array<{title: string, description: string, details: string, chapterText: null}>}} - Parsed outline with title and entries
- */
-function parseOutline(text) {
-    // Try to parse as JSON first
-    try {
-        const json = JSON.parse(text);
-        if (json && json.chapters && Array.isArray(json.chapters)) {
-            // Structured JSON format
-            const entries = json.chapters.map(ch => ({
-                title: ch.chaptertitle || ch.title || 'Untitled',
-                description: ch.chaptershortdescription || ch.description || '',
-                details: ch.chapterdetails || '',
-                chapterText: null
-            }));
-            return {
-                title: json.title || null,
-                subtitle: json.subtitle || null,
-                description: json.description || null,
-                storyDetails: typeof json.storyDetails === 'string' ? json.storyDetails : null,
-                characters: json.characters || null,
-                chapters: entries
-            };
-        }
-    } catch (e) {
-        // Not JSON or invalid format, fall through to legacy parsing
-    }
-
-    // Legacy format: lines like "1. Title - description"
-    const lines = (text || '').split('\n').map(l => l.trim()).filter(l => l);
-    const entries = [];
-    for (const line of lines) {
-        // Remove leading numbering like "1." or "1)"
-        const m = line.match(/^\s*(\d+)\s*[.)]?\s*(.*)$/);
-        let rest = line;
-        if (m) rest = m[2];
-        // Split title and description by ' - ' or ' — ' or ':'
-        let title = rest;
-        let description = '';
-        const sepMatch = rest.match(/^(.*?)\s*[-—:|]\s*(.*)$/);
-        if (sepMatch) {
-            title = sepMatch[1].trim();
-            description = sepMatch[2].trim();
-        }
-        entries.push({title, description, details: '', chapterText: null});
-    }
-    return {
-        title: null,
-        subtitle: null,
-        description: null,
-        storyDetails: null,
-        characters: null,
-        chapters: entries
-    };
-}
-
-/**
  * Get language instruction for AI based on language code
  * @param {string|null} languageCode - Language code (e.g., 'en', 'de', 'fr', 'es')
  * @returns {string|null} - Language instruction text or null
@@ -156,12 +98,9 @@ function getLanguageInstruction(languageCode) {
  * @param {string|null} languageCode - Optional language code
  * @param {string|null} model - Optional model name (defaults to defaultmodel)
  * @param {Object} options - Optional {signal: AbortSignal}
- * @returns {Promise<ReturnType<typeof parseOutline>>} - Generated outline with title
+ * @returns {Promise<Object>} - Book concept and formatted chapter plan
  */
 async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode = null, model = null, {signal} = {}) {
-    const messages = [];
-    const langInstr = getLanguageInstruction(languageCode);
-
     // Identical requests can converge on the same obvious plot even with sampling.
     // Vary the brainstorming angle, without carrying forward any previous story
     // or imposing a specific motif on the user's idea.
@@ -183,27 +122,26 @@ async function generateOutline(apiKey, storyPrompt, systemPrompt, languageCode =
         + 'For this generation, use the following as a loose brainstorming angle, only if compatible '
         + 'with the user’s story idea and all explicit requirements: ' + angle
         + '. Do not mention this brainstorming instruction in the output.';
-    messages.push({role: 'system', content: systemPrompt + '\n\n' + variation + '\n\n' + langInstr});
-    messages.push({role: 'user', content: storyPrompt});
-
-    const outlineSchema = await loadOutlineSchema(signal);
-
-    const responseFormat = {
-        type: "json_schema",
-        json_schema: {
-            name: "story_outline",
-            strict: true,
-            schema: outlineSchema
+    const result = await BookOutline.generate({
+        schema: await loadOutlineSchema(signal),
+        storyPrompt,
+        systemPrompt,
+        languageInstruction: getLanguageInstruction(languageCode),
+        brainstorming: variation,
+        complete(messages, responseFormat) {
+            checkRequestSignal(signal);
+            return callOpenAI(apiKey, messages, {response_format: responseFormat, model: model || defaultmodel, signal});
         }
-    };
-
-    const text = await callOpenAI(apiKey, messages, {
-        response_format: responseFormat,
-        model: model || defaultmodel,
-        signal
     });
-
-    return parseOutline(text);
+    return {
+        ...result,
+        chapters: result.chapters.map(chapter => ({
+            title: chapter.chaptertitle,
+            description: chapter.chaptershortdescription,
+            details: chapter.chapterdetails,
+            chapterText: null
+        }))
+    };
 }
 
 /**
@@ -223,24 +161,10 @@ async function generateChapter(apiKey, chapterInfo, systemPrompt, priorChapters 
     const messages = [];
     const langInstr = getLanguageInstruction(languageCode);
 
-    let contextInfo = "";
-
-    // Add book metadata as JSON context if available
-    if (bookMetadata && (bookMetadata.subtitle || bookMetadata.description || bookMetadata.storyDetails || bookMetadata.characters)) {
-        contextInfo += '\n\nBook context:\n```json\n' + JSON.stringify({
-            title: bookMetadata.title,
-            subtitle: bookMetadata.subtitle,
-            description: bookMetadata.description,
-            storyDetails: bookMetadata.storyDetails,
-            characters: bookMetadata.characters
-        }, null, 2) + '\n```';
-    }
-    contextInfo = `${contextInfo}\n\nThe story prompt is: ${storyPrompt}`
-
     messages.push({
         role: 'system', content: systemPrompt
             + `\n\n${langInstr}`
-            + contextInfo
+            + BookOutline.chapterContext(bookMetadata, storyPrompt)
     });
 
     // Add prior chapters as context
@@ -395,14 +319,14 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
     const callId = 'call_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
     const langInstr = getLanguageInstruction(languageCode);
     const outlineDescription = opts.includeChapterTexts
-        ? 'Returns the story outline, including storyDetails, characterDetails, chapter details, and the chapter texts generated so far.'
-        : 'Returns the story outline, including storyDetails, characterDetails, and chapter details. Chapter texts are not included.';
+        ? 'Returns the story outline, including the book concept, storyDetails, characterDetails, chapter details, and generated chapter texts.'
+        : 'Returns the story outline, including the book concept, storyDetails, characterDetails, and chapter details.';
     const changeDescription = 'Changes one text field of the story outline (the JSON returned by get_story_outline). '
         + 'Change one field per call; several calls may be made in parallel. '
         + 'path: the path of the field, e.g. title, subtitle, description, storyDetails, characters[2].name, characters[2].description, characters[2].characterDetails, '
         + 'chapters[0].chaptertitle, chapters[0].chaptershortdescription, chapters[0].chapterdetails'
         + (opts.includeChapterTexts ? ', chapters[0].chaptertext' : '') + '. '
-        + 'text: the new text for that field only.';
+        + 'text: the new text for that field only. Concept field paths: ' + Object.keys(BookOutline.conceptFields).join(', ') + '.';
 
     const systemMessage = CHAT_SYSTEM_PROMPT
         ? CHAT_SYSTEM_PROMPT + (langInstr ? '\n\n' + langInstr : '')
@@ -493,7 +417,6 @@ async function chatAboutStory(apiKey, outlineToolOutput, userMessage, languageCo
 window.StoryGenerator = {
     callOpenAI,
     callOpenAIResponses,
-    parseOutline,
     getLanguageInstruction,
     generateOutline,
     generateChapter,

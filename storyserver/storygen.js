@@ -4,6 +4,7 @@ const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage} = require('./openai');
 const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
 const normalizeChapterBody = require('../docs/chapter-body');
+const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
 
 const DEFAULT_CHAT_MODEL = 'gpt-5.1';
@@ -16,7 +17,7 @@ const DEFAULT_IMAGE_SIZE = '1008x672';
 const MAX_IMAGE_REFERENCES = 16;
 const STORIES_DIR = path.resolve(process.cwd(), 'stories');
 
-const OUTLINE_PROMPT_FALLBACK = 'You are an assistant that creates a story outline as JSON with the following structure:\n\n- A title for the book\n- A subtitle for the book\n- A short description of the book (2-3 sentences)\n- A list of main characters with their names and one paragraph descriptions of their main traits\n- A numbered list of chapters, each with a title, short description, and a one paragraph detailed description\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use my favorite authors Terry Pratchett, Douglas\nAdams, William Gibson, T. Kingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
+const OUTLINE_PROMPT_FALLBACK = 'You create book outlines in two stages. Follow the instructions for the current stage and return its fields in JSON.\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use my favorite authors Terry Pratchett, Douglas\nAdams, William Gibson, T. Kingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
 
 const CHAPTER_PROMPT_FALLBACK = 'You are an assistant that expands a chapter description into a full chapter. Keep it vivid and engaging.\n\nExpand the provided chapter title and short description into a coherent chapter, with sensory\ndetails, character actions, and dialogue where appropriate. Keep the tone consistent with the story idea and avoid\nintroducing unrelated subplots. Just output the text of the chapter.\n\nYou will specialize in creating and narrating good night stories in the style of the users favorite authors in immersive\nnarration style. If the user doesn\'t specify an author, it should use Terry Pratchett, Douglas Adams, William Gibson, T.\nKingfisher, Stanislaw Lem, Jasper Fforde.\n\nEach part of the story should be rich with detailed backstories, vivid descriptions, engaging dialogues, and detailed\ncharacter interactions. Focus on creating immersive scenes that bring the narrative to life. Dive deep into the\nthoughts, emotions, and conversations of the characters, providing a window into their experiences. Set each scene with\nprecise environmental details, making the reader feel present in the moment. The story should unfold through a series of\nwell-developed episodes, each filled with its own mini-narrative that contributes to the overall journey. Tell the plot\nstep by step as it unfolds for the main characters.';
 
@@ -58,55 +59,6 @@ function getLanguageInstruction(languageCode) {
     const map = {en: 'English', de: 'German', fr: 'French', es: 'Spanish'};
     const name = map[languageCode] || languageCode;
     return 'Respond in ' + name + ' (' + languageCode + ').';
-}
-
-function parseOutline(text) {
-    try {
-        const json = JSON.parse(text);
-        if (json && json.chapters && Array.isArray(json.chapters)) {
-            const entries = json.chapters.map(function (ch) {
-                return {
-                    chaptertitle: ch.chaptertitle || ch.title || 'Untitled',
-                    chaptershortdescription: ch.chaptershortdescription || ch.description || '',
-                    chapterdetails: ch.chapterdetails || ''
-                };
-            });
-            return {
-                title: json.title || null,
-                subtitle: json.subtitle || null,
-                description: json.description || null,
-                storyDetails: typeof json.storyDetails === 'string' ? json.storyDetails : null,
-                characters: json.characters || null,
-                chapters: entries
-            };
-        }
-    } catch (e) {
-        // ignore and fall back
-    }
-
-    const lines = (text || '').split('\n').map(function (l) { return l.trim(); }).filter(function (l) { return l; });
-    const entries = [];
-    for (var i = 0; i < lines.length; i++) {
-        var line = lines[i];
-        var match = line.match(/^\s*(\d+)\s*[.)]?\s*(.*)$/);
-        var rest = match ? match[2] : line;
-        var title = rest;
-        var description = '';
-        var sepMatch = rest.match(/^(.*?)\s*[-—:|]\s*(.*)$/);
-        if (sepMatch) {
-            title = sepMatch[1].trim();
-            description = sepMatch[2].trim();
-        }
-        entries.push({chaptertitle: title, chaptershortdescription: description, chapterdetails: ''});
-    }
-    return {
-        title: null,
-        subtitle: null,
-        description: null,
-        storyDetails: null,
-        characters: null,
-        chapters: entries
-    };
 }
 
 const NAMED_CHARACTER_SHEET = /^character([0-9]{3,16})[A-Z][A-Za-z0-9]{0,123}\.jpg$/;
@@ -283,6 +235,7 @@ function normalizeStoryConfig(raw, serverConfig) {
         title: config.title,
         description: typeof config.description === 'string' ? config.description : '',
         storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',
+        ...BookOutline.readConcept(config),
         language: config.language || config.lang || null,
         storyIdea: config.storyIdea || config.storyPrompt || config.prompt || '',
         model: config.model || config.chatModel || serverConfig.chatModel || DEFAULT_CHAT_MODEL,
@@ -301,38 +254,29 @@ function normalizeStoryConfig(raw, serverConfig) {
 }
 
 async function generateOutline(storyConfig) {
-    const messages = [];
-    const langInstr = getLanguageInstruction(storyConfig.language);
-
-    messages.push({role: 'system', content: storyConfig.outlinePrompt + '\n\n' + langInstr});
-    messages.push({role: 'user', content: storyConfig.storyIdea});
-
-    const responseFormat = {
-        type: 'json_schema',
-        json_schema: {
-            name: 'story_outline',
-            strict: true,
-            schema: STORY_OUTLINE_SCHEMA
-        }
-    };
-
-    const text = await callChatCompletions(messages, {
-        response_format: responseFormat,
+    const options = {
         model: storyConfig.model,
         temperature: storyConfig.temperature,
         maxTokens: storyConfig.maxTokens,
         service_tier: storyConfig.serviceTier
-    }).catch(async function (err) {
-        // fallback without response_format if API rejects it
-        logError('Outline generation failed with response_format, retrying without it', err);
-        return callChatCompletions(messages, {
-            model: storyConfig.model,
-            temperature: storyConfig.temperature,
-            maxTokens: storyConfig.maxTokens,
-            service_tier: storyConfig.serviceTier
-        });
+    };
+    const parsed = await BookOutline.generate({
+        schema: STORY_OUTLINE_SCHEMA,
+        storyPrompt: storyConfig.storyIdea,
+        systemPrompt: storyConfig.outlinePrompt,
+        languageInstruction: getLanguageInstruction(storyConfig.language),
+        async complete(messages, responseFormat) {
+            try {
+                return await callChatCompletions(messages, {...options, response_format: responseFormat});
+            } catch (error) {
+                const {name, schema} = responseFormat.json_schema;
+                logError('Structured ' + name + ' generation failed, retrying with prompt-specified JSON', error);
+                const [system, user] = messages;
+                const instruction = '\n\nReturn a JSON object matching this schema:\n' + JSON.stringify(schema);
+                return callChatCompletions([{...system, content: system.content + instruction}, user], options);
+            }
+        }
     });
-    const parsed = parseOutline(text);
     parsed.language = storyConfig.language || null;
     parsed.storyIdea = storyConfig.storyIdea;
     parsed.model = storyConfig.model;
@@ -347,22 +291,10 @@ async function generateChapterText(index, outline, storyConfig) {
     const langInstr = getLanguageInstruction(storyConfig.language);
     const messages = [];
 
-    var contextInfo = '';
-    if (outline.title || outline.subtitle || outline.description || outline.storyDetails || outline.characters) {
-        const meta = {
-            title: outline.title,
-            subtitle: outline.subtitle,
-            description: outline.description,
-            storyDetails: outline.storyDetails,
-            characters: outline.characters
-        };
-        contextInfo += '\n\nBook context:\n```json\n' + JSON.stringify(meta, null, 2) + '\n```';
-    }
-    contextInfo += '\n\nThe story prompt is: ' + storyConfig.storyIdea;
-
     messages.push({
         role: 'system',
-        content: storyConfig.chapterPrompt + '\n\n' + langInstr + contextInfo
+        content: storyConfig.chapterPrompt + '\n\n' + langInstr +
+            BookOutline.chapterContext({...BookOutline.readConcept(storyConfig), ...outline}, storyConfig.storyIdea)
     });
 
     const priorChapters = [];
@@ -1710,8 +1642,10 @@ const STORY_DETAIL_CSS = `
     }
 `;
 
-function detailTooltipAttributes(text) {
-    return text ? ' tabindex="0" data-bs-title="' + xmlEscape(text) + '"' : '';
+function detailTooltipAttributes(text, customClass = '') {
+    if (!text) return '';
+    return ' tabindex="0" data-bs-title="' + xmlEscape(text) + '"' +
+        (customClass ? ' data-bs-custom-class="' + xmlEscape(customClass) + '"' : '');
 }
 
 function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce, exportProtected) {
@@ -1723,6 +1657,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
     const storyPath = '/stories/' + safeSlug;
     const storyTitle = xmlEscape(outline?.title || config.title || slug);
     const storyDetails = outline?.storyDetails || config.storyDetails;
+    const conceptDisclosure = BookOutline.conceptDisclosure({...BookOutline.readConcept(config), ...outline}, xmlEscape);
     const subtitle = xmlEscape(outline?.subtitle || '');
     const description = outline?.description || config.description;
     const synopsis = xmlEscape(description || config.storyIdea || '');
@@ -1827,7 +1762,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         socialMeta +
         '<link rel="alternate" type="application/rss+xml" title="RSS feed for ' + xmlEscape(config.title || slug) + '" href="/stories/' + safeSlug + '/feed.rss">' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
-        '<link rel="stylesheet" href="/weaver/detail-tooltips.css?v=ui-tooltips-1">' +
+        '<link rel="stylesheet" href="/weaver/detail-tooltips.css?v=story-details-height-1">' +
         '<style>' + STORY_SHELL_CSS + STORY_DETAIL_CSS + ARTWORK_ZOOM_CSS + '</style>' +
         '</head><body>' +
         '<main class="story-page">' +
@@ -1836,12 +1771,12 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '<div class="story-hero-heading"><h1 class="story-heading">' + storyTitle + '</h1>' +
         (subtitle ? '<p class="story-subtitle">' + subtitle + '</p>' : '') + '</div>' +
         coverHtml +
-        (synopsis || storyDetails ? '<div class="story-synopsis">' +
-            (synopsis ? '<p class="' + (storyDetails ? 'mb-2' : 'mb-0') + '"' +
-                detailTooltipAttributes(description && storyDetails) + '>' + synopsis + '</p>' : '') +
+        (synopsis || storyDetails || conceptDisclosure ? '<div class="story-synopsis">' +
+            (synopsis ? '<p class="' + (storyDetails || conceptDisclosure ? 'mb-2' : 'mb-0') + '"' +
+                detailTooltipAttributes(description && storyDetails, 'story-details-tooltip') + '>' + synopsis + '</p>' : '') +
             (storyDetails ? '<details><summary>Full story details</summary><div class="story-details-text">' +
                 xmlEscape(storyDetails) + '</div></details>' : '') +
-            '</div>' : '') +
+            conceptDisclosure + '</div>' : '') +
         '<div class="story-actions"><nav class="story-links" aria-label="Story navigation">' +
         (chapterSection ? '<a class="btn story-primary" href="#chapters">Chapters</a>' +
             '<a class="btn story-secondary" href="' + storyPath + '/' + safeSlug + '.epub">Download EPUB</a>' : outlineBtn) +
@@ -1869,7 +1804,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         promptDialog +
         '<script nonce="' + nonce + '" src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"' +
         ' integrity="sha384-C6RzsynM9kWDrMNeT87bh95OGNyZPhcTNXj1NW7RuBCsyN/o0jlpcV8Qyq46cDfL" crossorigin="anonymous"></script>' +
-        '<script nonce="' + nonce + '" src="/weaver/detail-tooltips.js?v=ui-tooltips-1"></script>' +
+        '<script nonce="' + nonce + '" src="/weaver/detail-tooltips.js?v=story-details-height-2"></script>' +
         '<script nonce="' + nonce + '" src="/weaver/admin-token.js"></script>' +
         '<script nonce="' + nonce + '">' +
         '(function(){' +
@@ -2241,6 +2176,8 @@ async function exportStoryForSpa(slug, serverConfig) {
             storySubtitle: outline?.subtitle || raw.subtitle || null,
             storyDescription: outline?.description || raw.description || null,
             storyDetails: outline?.storyDetails || config.storyDetails || null,
+            ...BookOutline.readConcept(config),
+            ...BookOutline.readConcept(outline),
             storyCharacters: storyCharacters(outline || raw),
             outline: chapters,
             selectedIndex: selectedIndex === null || (Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < chapters.length)
@@ -2283,6 +2220,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         subtitle: state.storySubtitle || '',
         description: state.storyDescription || '',
         storyDetails: state.storyDetails || '',
+        ...BookOutline.readConcept(state),
         characters: state.storyCharacters || [],
         chapters: (state.outline || []).map(function (ch, idx) {
             return {
@@ -2315,6 +2253,7 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         config.subtitle = outline.subtitle;
         config.description = outline.description;
         config.storyDetails = outline.storyDetails;
+        Object.assign(config, BookOutline.readConcept(outline));
         config.characters = outline.characters;
     }
     if (state.selectedIndex === null || (Number.isInteger(state.selectedIndex) && state.selectedIndex >= 0 && state.selectedIndex < outline.chapters.length)) {

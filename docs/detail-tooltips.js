@@ -13,9 +13,10 @@ window.detailTooltips = {
         for (const element of elements) {
             try {
                 if (Tooltip.getInstance(element)) continue;
+                const extraClass = (element.dataset.bsCustomClass || '').trim().replace(/\s+/g, ' ');
                 const tooltip = new Tooltip(element, {
                     container: element.closest('dialog') || document.body,
-                    customClass: 'detail-tooltip',
+                    customClass: extraClass ? 'detail-tooltip ' + extraClass : 'detail-tooltip',
                     placement: 'auto',
                     title: () => element.dataset.bsTitle,
                     delay: {show: 1000, hide: 0},
