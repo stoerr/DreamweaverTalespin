@@ -1,4 +1,21 @@
 const https = require('https');
+const fs = require('fs/promises');
+const path = require('path');
+const {setTimeout: delay} = require('timers/promises');
+const {Connection, splitText} = require('../docs/realtime-speech');
+
+const DEFAULT_TTS_MODEL = 'gpt-realtime-2.1-mini';
+const DEFAULT_VOICE = 'marin';
+const REALTIME_VOICES = new Set(['alloy', 'ash', 'ballad', 'cedar', 'coral', 'echo', 'marin', 'sage', 'shimmer', 'verse']);
+
+function normalizeSpeechModel(model) {
+    // Existing server.conf and story configs may still name retired Speech API models.
+    return typeof model === 'string' && model.startsWith('gpt-realtime') ? model : DEFAULT_TTS_MODEL;
+}
+
+function normalizeSpeechVoice(voice) {
+    return REALTIME_VOICES.has(voice) ? voice : DEFAULT_VOICE;
+}
 
 function getApiKey() {
     const key = process.env.OPENAI_API_KEY;
@@ -101,17 +118,51 @@ async function callChatCompletions(messages, opts) {
     return message.content;
 }
 
-async function textToSpeech(text, opts) {
-    const body = {
-        model: opts && opts.model ? opts.model : 'tts-1-hd',
-        voice: opts && opts.voice ? opts.voice : 'alloy',
-        input: text
-    };
-    if (opts && opts.instructions) body.instructions = opts.instructions;
-
-    const headers = {'Accept': 'audio/mpeg'};
-    const buffer = await performRequest('/v1/audio/speech', body, true, headers);
-    return buffer;
+// Match the SPA: one independent response per paragraph (or long paragraph fragment).
+// Return only validated raw PCM; it will be MP3-encoded once for the whole chapter.
+async function textToSpeech(text, opts = {}) {
+    const key = getApiKey();
+    const model = normalizeSpeechModel(opts.model);
+    const voice = normalizeSpeechVoice(opts.voice);
+    const chunks = splitText(text);
+    if (!chunks.length) throw new Error('No readable chapter text');
+    const prompt = (await fs.readFile(path.join(__dirname, '../docs/prompts/realtime-speech.md'), 'utf8')).trim();
+    if (!prompt) throw new Error('Realtime speech prompt is empty');
+    const parts = [];
+    let connection = null;
+    let controller = null;
+    try {
+        for (const chunk of chunks) {
+            for (let attempt = 0; ; attempt++) {
+                if (!connection || connection.closed) controller = new AbortController();
+                const deadline = setTimeout(() => controller.abort(new Error('Realtime speech timed out after five minutes')), 300000);
+                try {
+                    if (!connection || connection.closed) {
+                        connection = await Connection.open(key, model, voice, opts.instructions, controller.signal, prompt);
+                    }
+                    const buffers = [];
+                    await connection.speak(chunk.text, bytes => buffers.push(bytes));
+                    parts.push(Buffer.concat(buffers));
+                    break;
+                } catch (error) {
+                    // Discard any partial/repeated response; keep successfully completed paragraphs.
+                    controller.abort();
+                    connection?.close();
+                    connection = null;
+                    if (attempt >= 2) {
+                        throw new Error(('Realtime speech failed: ' + (error?.message || String(error))).split(key).join('[redacted]'));
+                    }
+                    await delay((attempt + 1) * 1000);
+                } finally {
+                    clearTimeout(deadline);
+                }
+            }
+        }
+        return parts;
+    } finally {
+        connection?.close();
+        controller?.abort();
+    }
 }
 
 async function generateImage(prompt, opts) {
@@ -144,5 +195,9 @@ async function generateImage(prompt, opts) {
 module.exports = {
     callChatCompletions,
     textToSpeech,
+    normalizeSpeechModel,
+    normalizeSpeechVoice,
+    DEFAULT_TTS_MODEL,
+    DEFAULT_VOICE,
     generateImage
 };

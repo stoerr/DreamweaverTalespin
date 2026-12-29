@@ -6,7 +6,7 @@
 - Do not run the server yourself, also not for testing. Let the user run it at the end. Do not try to test yourself
   except if explicitly told to do so.
 - Do not generate a summary file afterwards.
-- Use squash and merge for pull requests.
+- Open pull requests but do not merge them without the user's explicit approval. Use squash when approved.
 
 ## Quick start & app overview (for coding agents)
 
@@ -23,8 +23,7 @@ Keep these quick facts in mind so you can start working without reading the whol
     - `dev-server.js` — simple dev server (port 3001 by default).
     - `prompts/outline.md` and `prompts/chapter.md` — default system prompts that `app.js` loads on startup.
 - Text-to-speech:
-    - Uses OpenAI's speech models (`tts-1-hd` default high quality, `tts-1` standard quality, `gpt-4o-mini-tts`
-      legacy/optional) with the controls in the playback card (`#openai-tts-model-select`, `#openai-voice-select`).
+    - Uses OpenAI Realtime models (`gpt-realtime-2.1-mini` and `gpt-realtime-2.1`) with the controls in the playback card (`#openai-tts-model-select`, `#openai-voice-select`). The server shares the Realtime transport in `docs/realtime-speech.js` and encodes PCM to MP3 for downloads.
 - Quick checklist for first edits / investigation:
     1. Open `Requirements.md` (already required) to understand intended UX and constraints.
     2. Inspect `docs/app.js` for the exact logic you want to change (look for functions named `callOpenAI`,

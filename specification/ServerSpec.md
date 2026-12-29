@@ -66,7 +66,7 @@ Story-specific endpoints are under /stories/{slug}/….
     • Creates stories/{slug}/config.json from the provided export payload. Creates outline.json when the export includes outline entries, and writes any provided chapter texts to chapters/NNN.md. An empty outline imports as a draft.
     • 201 Created on success.
     • Configure adminToken in server.conf and send it in the X-Story-Admin-Token header. The upload endpoint supports cross-origin POST and OPTIONS when the token is configured. Use HTTPS for remote browser access.
-    • Exports using Browser Voice or Realtime speech use the server's own speech model and voice for downloadable audio.
+    • Exports using Browser Voice use the server's speech model and voice for downloadable audio. Realtime exports preserve their selected Realtime model and voice.
     • 400 Bad Request on invalid JSON/unsupported version.
     • 409 Conflict if story already exists.
 
@@ -187,6 +187,7 @@ Responses:
 3. Lazy generation and storage
 
 • `imageQuality` and `imageSize` in `server.conf` default to `low` and `1280x720` (the smallest exact 16:9 resolution permitted by GPT Image 2: both edges divisible by 16 and at least 655,360 pixels). A story's `config.json` can override them for all newly generated JPEG artwork. If the image API requires a different resolution, FFmpeg produces the exact configured dimensions before the server publishes the file.
+• Audio generation uses the same Realtime WebSocket transport, narration prompt, paragraph splitting and response validation as the SPA. The default model is `gpt-realtime-2.1-mini`, voice `marin`; existing Speech API model names fall back to Realtime mini and unsupported voices fall back to marin. Up to two retries per failed paragraph discard partial audio and retain completed paragraphs. Each response supplies 24 kHz, signed 16-bit mono PCM. FFmpeg encodes the complete chapter once to 80 kbit/s MP3 and preserves its cover and ID3 metadata. Existing MP3s are not re-encoded.
 • Per-process promises share in-flight work by story, resource and chapter. Concurrent readers await the same result or error. Failed work can be retried by a subsequent request.
 • OpenAI and external commands have five-minute deadlines. An HTTP client waiting for generation receives 504 after fifteen minutes. Shared generation may finish in the background. Closing a download closes its file stream.
 • Generate missing chapters in sequence, using prior chapter bodies for context. Normalize repeated leading title headings and descriptions on import, generation and read. Leave existing Markdown on disk untouched.
