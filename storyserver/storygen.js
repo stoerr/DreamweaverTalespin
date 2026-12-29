@@ -147,7 +147,8 @@ function pathForStory(baseDir, slug) {
         },
         zipFile: path.join(audioDir, slug + '.zip'),
         playlistFile: path.join(audioDir, slug + '.m3u'),
-        epubFile: path.join(storyDir, slug + '.epub')
+        epubFile: path.join(storyDir, slug + '.epub'),
+        epubArtworkCache: path.join(storyDir, '.epub-artwork.json')
     };
 }
 
@@ -779,7 +780,7 @@ function buildEpubXhtml(title, lang, bodyHtml) {
     ].join('\n');
 }
 
-function buildEpubNav(outline) {
+function buildEpubNav(outline, hasCharacters) {
     const safeTitle = xmlEscape(outline.title || 'Story');
     const items = (outline.chapters || []).map(function (ch, idx) {
         const i = idx + 1;
@@ -800,6 +801,7 @@ function buildEpubNav(outline) {
         '    <h1>' + safeTitle + '</h1>',
         '    <ol>',
         items,
+        ...(hasCharacters ? ['      <li><a href="chapters/characters.xhtml">Characters</a></li>'] : []),
         '    </ol>',
         '  </nav>',
         '</body>',
@@ -808,7 +810,7 @@ function buildEpubNav(outline) {
     ].join('\n');
 }
 
-function buildEpubNcx(identifier, outline) {
+function buildEpubNcx(identifier, outline, hasCharacters) {
     const safeTitle = xmlEscape(outline.title || 'Story');
     const navPoints = (outline.chapters || []).map(function (ch, idx) {
         const i = idx + 1;
@@ -820,7 +822,11 @@ function buildEpubNcx(identifier, outline) {
             '    <content src="chapters/chapter-' + padded + '.xhtml" />',
             '  </navPoint>'
         ].join('\n');
-    }).join('\n');
+    });
+    if (hasCharacters) {
+        navPoints.push('  <navPoint id="navPoint-characters" playOrder="' + (navPoints.length + 1) + '">' +
+            '<navLabel><text>Characters</text></navLabel><content src="chapters/characters.xhtml" /></navPoint>');
+    }
     return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">',
@@ -832,14 +838,14 @@ function buildEpubNcx(identifier, outline) {
         '</head>',
         '<docTitle><text>' + safeTitle + '</text></docTitle>',
         '<navMap>',
-        navPoints,
+        navPoints.join('\n'),
         '</navMap>',
         '</ncx>',
         ''
     ].join('\n');
 }
 
-function buildEpubOpf(identifier, outline, storyConfig, coverFormat) {
+function buildEpubOpf(identifier, outline, storyConfig, images, hasCharacters) {
     const title = outline.title || storyConfig.title || 'Story';
     const author = storyConfig.author || '';
     const lang = (storyConfig.language || 'en').split(/[_-]/)[0] || 'en';
@@ -854,8 +860,8 @@ function buildEpubOpf(identifier, outline, storyConfig, coverFormat) {
         const i = idx + 1;
         return '    <itemref idref="ch' + i + '" />';
     }).join('\n');
-    const coverItem = coverFormat ? '    <item id="cover-image" href="images/' + coverFormat.name +
-        '" media-type="' + coverFormat.mime + '" properties="cover-image" />' : '';
+    const imageItems = images.map(image => '    <item id="' + image.id + '" href="images/' + image.name +
+        '" media-type="' + image.mime + '"' + (image.id === 'cover-image' ? ' properties="cover-image"' : '') + ' />');
     return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0" xml:lang="' + xmlEscape(lang) + '">',
@@ -871,22 +877,57 @@ function buildEpubOpf(identifier, outline, storyConfig, coverFormat) {
         '    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />',
         '    <item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml" />',
         '    <item id="css" href="styles.css" media-type="text/css" />',
-        coverItem,
+        ...imageItems,
         chapterItems,
+        ...(hasCharacters ? ['    <item id="characters" href="chapters/characters.xhtml" media-type="application/xhtml+xml" />'] : []),
         '  </manifest>',
         '  <spine toc="toc">',
         spineItems,
+        ...(hasCharacters ? ['    <itemref idref="characters" />'] : []),
         '  </spine>',
         '</package>',
         ''
     ].filter(function (line) { return line !== ''; }).join('\n');
 }
 
+async function collectEpubArtwork(paths, outline) {
+    const cover = await getImageVersion(paths.cover);
+    const chapters = await Promise.all(outline.chapters.map(async (_, index) => {
+        const file = paths.chapterImage(index + 1);
+        const version = await getImageVersion(file);
+        return version ? {file, version} : null;
+    }));
+    const sheets = await Promise.all(storyCharacters(outline).map(async (character, index) => {
+        const number = index + 1;
+        let file = path.join(paths.charactersDir, characterSheetFilename(number, character.name));
+        let version = await getImageVersion(file);
+        if (!version) {
+            file = paths.legacyCharacterSheet(number);
+            version = await getImageVersion(file);
+        }
+        return version ? {...character, file, version, number} : null;
+    }));
+    return {cover, chapters, sheets: sheets.filter(Boolean)};
+}
+
 async function ensureEpub(slug, paths, outline, storyConfig) {
     return generateOnce('epub:' + slug, async () => {
-        if (await fileExists(paths.epubFile)) return paths.epubFile;
+        let artwork = await collectEpubArtwork(paths, outline);
+        const serialize = () => JSON.stringify({format: 1, artwork});
+        if (await fileExists(paths.epubFile)) {
+            const previous = await fs.promises.readFile(paths.epubArtworkCache, 'utf8').catch(error => {
+                if (error.code === 'ENOENT') return null;
+                throw error;
+            });
+            if (previous === serialize()) return paths.epubFile;
+        }
         try {
-            await buildEpub(slug, paths, outline, storyConfig);
+            if (!artwork.cover) {
+                await ensureCover(slug, paths, storyConfig, outline);
+                artwork = await collectEpubArtwork(paths, outline);
+            }
+            await buildEpub(slug, paths, outline, storyConfig, artwork);
+            await writeFileAtomic(paths.epubArtworkCache, serialize(), 'utf8');
             return paths.epubFile;
         } finally {
             await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
@@ -894,7 +935,7 @@ async function ensureEpub(slug, paths, outline, storyConfig) {
     });
 }
 
-async function buildEpub(slug, paths, outline, storyConfig) {
+async function buildEpub(slug, paths, outline, storyConfig, artwork) {
     await ensureDir(paths.base);
     await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
     await ensureDir(paths.epubDir);
@@ -912,7 +953,6 @@ async function buildEpub(slug, paths, outline, storyConfig) {
     const total = outline && outline.chapters ? outline.chapters.length : 0;
     logInfo('Preparing epub for story ' + slug + ' (' + total + ' chapters)');
     await ensureChaptersThrough(total, slug, paths, outline, storyConfig);
-    if (!await fileExists(paths.cover)) await ensureCover(slug, paths, storyConfig, outline);
 
     await fs.promises.writeFile(path.join(paths.epubDir, 'mimetype'), 'application/epub+zip');
     const containerXml = [
@@ -931,37 +971,67 @@ async function buildEpub(slug, paths, outline, storyConfig) {
         'h1, h2 { font-family: "Georgia", serif; }',
         'h1 { font-size: 1.6em; margin-top: 0.6em; }',
         'h2 { font-size: 1.3em; margin-top: 1em; }',
-        'p { margin: 0 0 1em 0; }'
+        'p { margin: 0 0 1em 0; }',
+        'figure { margin: 0 0 1em; break-inside: avoid; }',
+        'figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }'
     ].join('\n');
     await fs.promises.writeFile(path.join(oebpsDir, 'styles.css'), css);
 
     const identifier = 'story:' + slug;
+    const images = [];
+    async function embedImage(file, id, name, optional = false) {
+        const data = await fs.promises.readFile(file).catch(error => {
+            if (optional && error.code === 'ENOENT') return null;
+            throw error;
+        });
+        if (!data) return null;
+        const png = isPng(data);
+        const image = {id, name: name + (png ? '.png' : '.jpg'), mime: png ? 'image/png' : 'image/jpeg'};
+        await fs.promises.writeFile(path.join(imagesDir, image.name), data);
+        images.push(image);
+        return image;
+    }
+    function illustration(image, alt) {
+        return '<figure><img src="../images/' + image.name + '" alt="' + xmlEscape(alt) + '" /></figure>';
+    }
+
+    await embedImage(paths.cover, 'cover-image', 'cover');
     for (var j = 0; j < total; j++) {
         const idx = j + 1;
         const padded = String(idx).padStart(3, '0');
         const chapterInfo = outline.chapters[j] || {};
         const chapterTitle = chapterInfo.chaptertitle || chapterInfo.title || ('Chapter ' + idx);
-    const cleaned = await readChapter(paths, idx, outline, false);
+        const asset = artwork.chapters[j];
+        const image = asset ? await embedImage(asset.file, 'chapter-art-' + idx, 'chapter-' + padded, true) : null;
+        const cleaned = await readChapter(paths, idx, outline, false);
         const body = [
             '<h1>' + xmlEscape('Chapter ' + idx + ': ' + chapterTitle) + '</h1>',
+            image ? illustration(image, chapterTitle) : '',
             markdownToXhtmlBody(cleaned)
         ].join('\n');
         const xhtml = buildEpubXhtml(chapterTitle, storyConfig.language, body);
         await fs.promises.writeFile(path.join(chaptersDir, 'chapter-' + padded + '.xhtml'), xhtml);
     }
 
-    const navXhtml = buildEpubNav(outline);
+    const characterSections = [];
+    for (const sheet of artwork.sheets) {
+        const image = await embedImage(sheet.file, 'character-art-' + sheet.number, 'character-' + sheet.number, true);
+        if (!image) continue;
+        const name = sheet.name || 'Character ' + sheet.number;
+        characterSections.push('<section><h2>' + xmlEscape(name) + '</h2>' + illustration(image, name) +
+            (sheet.description ? '<p>' + xmlEscape(sheet.description) + '</p>' : '') + '</section>');
+    }
+    const hasCharacters = characterSections.length > 0;
+    if (hasCharacters) {
+        const xhtml = buildEpubXhtml('Characters', storyConfig.language, '<h1>Characters</h1>\n' + characterSections.join('\n'));
+        await fs.promises.writeFile(path.join(chaptersDir, 'characters.xhtml'), xhtml);
+    }
+    const navXhtml = buildEpubNav(outline, hasCharacters);
     await fs.promises.writeFile(path.join(oebpsDir, 'nav.xhtml'), navXhtml);
-    const tocNcx = buildEpubNcx(identifier, outline);
+    const tocNcx = buildEpubNcx(identifier, outline, hasCharacters);
     await fs.promises.writeFile(path.join(oebpsDir, 'toc.ncx'), tocNcx);
-    const coverData = await fs.promises.readFile(paths.cover);
-    const coverFormat = isPng(coverData)
-        ? {name: 'cover.png', mime: 'image/png'}
-        : {name: 'cover.jpg', mime: 'image/jpeg'};
-    const opf = buildEpubOpf(identifier, outline, storyConfig, coverFormat);
+    const opf = buildEpubOpf(identifier, outline, storyConfig, images, hasCharacters);
     await fs.promises.writeFile(path.join(oebpsDir, 'content.opf'), opf);
-
-    await fs.promises.writeFile(path.join(imagesDir, coverFormat.name), coverData);
 
     const tmp = path.join(paths.epubDir, 'book.epub');
     await runTool('zip', ['-q', '-X0', tmp, 'mimetype'], paths.epubDir);
@@ -1382,7 +1452,7 @@ async function servePlaylist(slug, serverConfig) {
 function renderChapterImage(slug, index, version, thumbnail = false) {
     const url = '/stories/' + slug + '/chapters/' + index + '.jpg';
     const source = version ? 'src="' + url + '?v=' + version + '"' : 'hidden';
-    const layout = thumbnail ? 'chapter-image-thumbnail float-lg-start me-lg-3 mb-2' : 'w-100 mb-3';
+    const layout = thumbnail ? 'chapter-image-thumbnail' : 'w-100 mb-3';
     return '<img ' + source + ' data-chapter-image="' + url + '" data-chapter-index="' + index + '" data-version="' +
         (version || '') + '" class="img-fluid rounded ' + layout + '" alt="Illustration for chapter ' + index + '">';
 }
@@ -1450,12 +1520,68 @@ const CHAPTER_IMAGE_SCRIPT = `
     }
 `;
 
+const STORY_SHELL_CSS = `
+    :root{--ink:#28271f;--soft-ink:#625c50;--paper:#f8f5ee;--card:#fffdf8;--line:#e6ded1;--accent:#355746}
+    body{background:var(--paper);color:var(--ink)}
+    .story-page{width:min(72rem,100%);margin-inline:auto;padding:clamp(.65rem,3vw,2.4rem)}
+    .story-heading{font:500 clamp(2.2rem,5vw,4.2rem)/1.04 Georgia,serif;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}
+    .story-section-title{font:500 clamp(1.7rem,3vw,2.35rem)/1.14 Georgia,serif;margin:0 0 1rem}
+    .story-muted{color:var(--soft-ink)}
+    .story-primary{color:#fff;background:var(--accent);border:1px solid var(--accent)}
+    .story-primary:hover,.story-primary:focus-visible{color:#fff;background:#294737;border-color:#294737}
+    .story-secondary{color:var(--accent);background:var(--card);border:1px solid #c9c4b8}
+    .story-secondary:hover,.story-secondary:focus-visible{color:#20382c;background:#eef0e7;border-color:#8c9c8c}
+    .story-link{color:var(--accent);text-underline-offset:.18em}
+    .story-links{display:flex;flex-wrap:wrap;align-items:center;gap:.55rem .85rem}
+`;
+
+const STORY_DETAIL_CSS = `
+    .story-back{display:inline-block;margin-bottom:1rem}
+    .story-hero{display:grid;grid-template-areas:'heading' 'cover' 'synopsis' 'actions';gap:1rem;padding:clamp(1rem,3vw,2rem);background:var(--card);border:1px solid var(--line);border-radius:1.2rem}
+    .story-hero-heading{grid-area:heading}.story-hero-artwork{grid-area:cover}.story-synopsis{grid-area:synopsis}.story-actions{grid-area:actions}
+    .story-hero-artwork{align-self:center;min-width:0}
+    .story-subtitle{margin:.65rem 0 0;color:var(--soft-ink);font:italic 1.25rem/1.35 Georgia,serif}
+    .story-synopsis{margin:0;max-width:62ch;line-height:1.6}
+    .story-cover,.character-sheet{width:100%;border-radius:.5rem}
+    .story-cover{box-shadow:0 .6rem 1.2rem #3b2b2322}
+    .story-tools{margin:1rem 0 0;padding-top:.7rem;border-top:1px solid var(--line)}
+    .story-tools summary{width:fit-content;color:var(--accent);cursor:pointer}
+    .story-tools .story-links{margin:.8rem 0}
+    .story-page [role=status]:empty{display:none}
+    .story-section{margin-top:clamp(1.8rem,5vw,3rem)}
+    .chapter-list{list-style:none;padding:0;display:grid;gap:1rem}
+    .chapter-card,.character-card{background:var(--card);border:1px solid var(--line);border-radius:.9rem;overflow-wrap:anywhere}
+    .chapter-card{display:flex;flex-direction:column;gap:clamp(.9rem,2.5vw,1.5rem);padding:clamp(.75rem,2vw,1.1rem)}
+    .chapter-image-thumbnail{width:100%;max-width:24rem;align-self:start}
+    .chapter-content{align-self:center;width:100%;min-width:0}
+    .chapter-number{font-size:.8rem;letter-spacing:.07em;text-transform:uppercase;color:var(--soft-ink);margin:0 0 .28rem}
+    .chapter-title,.character-name{font:500 1.45rem/1.2 Georgia,serif;margin:0 0 .55rem}
+    .chapter-summary{color:var(--soft-ink);margin:0 0 .75rem;max-width:58ch}
+    .character-list{display:grid;gap:1rem}
+    .character-card{display:grid;grid-template-columns:min(9rem,29%) minmax(0,1fr);align-items:start;gap:.9rem;padding:1rem}
+    .character-card p{line-height:1.5;margin:0 0 .65rem}
+    .character-card [data-image-status]{margin:.35rem 0 0}
+    .artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;background:transparent}.artwork-zoom img{display:block;width:100%;height:auto}
+    #image-prompt-dialog{width:min(28rem,calc(100% - 2rem));border:0} #image-prompt-dialog::backdrop{background:rgba(0,0,0,.4)}
+    #artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden} #artwork-dialog::backdrop{background:rgba(0,0,0,.85)}
+    #artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out} #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain}
+    @media(min-width:48rem){
+        .story-hero.with-cover{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);grid-template-areas:'heading cover' 'synopsis cover' 'actions cover';column-gap:2rem}
+        .chapter-card{flex-direction:row}.chapter-image-thumbnail{width:min(43%,24rem);flex-shrink:0}
+    }
+    @media(min-width:66rem){.character-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+`;
+
 function buildIndexHtml(slug, config, outline, coverVersion, characters, chapterImages, baseUrl, nonce) {
     var safeSlug = xmlEscape(slug);
     var base = (baseUrl || '').replace(/\/+$/, '');
     var coverPath = '/stories/' + safeSlug + '/cover.jpg';
     var coverUrl = base ? (base + coverPath) : coverPath;
     const hasCover = Boolean(coverVersion);
+    const storyPath = '/stories/' + safeSlug;
+    const storyTitle = xmlEscape(outline?.title || config.title || slug);
+    const subtitle = xmlEscape(outline?.subtitle || '');
+    const synopsis = xmlEscape(outline?.description || config.storyIdea || '');
     var chapterSection = '';
     if (outline && outline.chapters && outline.chapters.length) {
         var items = '';
@@ -1468,65 +1594,56 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
             var mdLink = '/stories/' + slug + '/chapters/' + idx + '.md';
             var htmlLink = '/stories/' + slug + '/chapters/' + idx + '.html';
             var audioLink = '/stories/' + slug + '/audio/' + padded + '.mp3';
-            items += '<div class="p-3 mb-3 rounded shadow-sm clearfix" style="background-color:#f5f7fb;">' +
+            items += '<li class="chapter-card">' +
                 renderChapterImage(safeSlug, idx, chapterImages[i], true) +
-                '<div class="d-flex justify-content-between align-items-center mb-2">' +
-                '<div><span class="badge bg-info text-dark me-2">Chapter ' + idx + '</span><strong>' + xmlEscape(title) + '</strong></div>' +
-                '<div class="small text-muted">' + xmlEscape(desc) + '</div>' +
-                '</div>' +
-                '<div class="d-flex gap-2 flex-wrap">' +
-                '<a class="btn btn-sm btn-outline-primary" href="' + xmlEscape(mdLink) + '">Markdown</a>' +
-                '<a class="btn btn-sm btn-outline-success" href="' + xmlEscape(htmlLink) + '">Read as HTML</a>' +
-                '<a class="btn btn-sm btn-outline-secondary" href="' + xmlEscape(audioLink) + '">Audio (mp3)</a>' +
-                '</div>' +
-                '</div>';
+                '<div class="chapter-content"><p class="chapter-number">Chapter ' + idx + '</p>' +
+                '<h3 class="chapter-title">' + xmlEscape(title) + '</h3>' +
+                (desc ? '<p class="chapter-summary">' + xmlEscape(desc) + '</p>' : '') +
+                '<div class="story-links">' +
+                '<a class="btn story-secondary btn-sm" href="' + xmlEscape(htmlLink) + '">Read chapter</a>' +
+                '<a class="story-link small" href="' + xmlEscape(audioLink) + '">Audio (MP3)</a>' +
+                '<a class="story-link small" href="' + xmlEscape(mdLink) + '">Markdown</a>' +
+                '</div></div></li>';
         }
-        chapterSection = '<h3 class="mb-3">Chapters</h3>' + items;
-    } else {
-        chapterSection = '<div class="alert alert-warning">Outline not generated yet. Use the button below to start.</div>';
+        chapterSection = '<section class="story-section" id="chapters" aria-labelledby="chapters-heading">' +
+            '<h2 class="story-section-title" id="chapters-heading">Chapters</h2><ol class="chapter-list">' + items + '</ol></section>';
     }
 
-    var outlineMeta = '';
-    if (outline) {
-        outlineMeta =
-            '<div class="mb-3"><strong>Title:</strong> ' + xmlEscape(outline.title || config.title || '') + '</div>' +
-            '<div class="mb-3"><strong>Subtitle:</strong> ' + xmlEscape(outline.subtitle || '') + '</div>' +
-            '<div class="mb-3"><strong>Description:</strong><br>' + xmlEscape(outline.description || '') + '</div>';
-    }
-
-    const charactersHtml = characters.length ? '<h4>Characters</h4>' + characters.map((character, index) => {
+    const charactersHtml = characters.length ? '<section class="story-section" id="characters" aria-labelledby="characters-heading">' +
+        '<h2 class="story-section-title" id="characters-heading">Characters</h2><div class="character-list">' + characters.map((character, index) => {
         const name = xmlEscape(character.name || 'Character ' + (index + 1));
         const sheetUrl = '/stories/' + safeSlug + '/characters/' + characterSheetFilename(index + 1, character.name);
         const previewVersion = character.version || character.portraitVersion;
         const previewUrl = character.version ? sheetUrl : '/stories/' + safeSlug + '/characters/' + (index + 1) + '.jpg';
         const source = previewVersion ? ' src="' + previewUrl + '?v=' + previewVersion + '"' : '';
-        return '<div class="character-card p-3 mb-2 rounded" data-image-generation="' + sheetUrl + '/generation"' +
+        return '<article class="character-card" data-image-generation="' + sheetUrl + '/generation"' +
             ' data-image-path="' + sheetUrl + '" data-image-kind="character sheet" data-action="regenerate-character-sheet">' +
             '<div><button class="artwork-zoom character-sheet rounded" type="button" aria-label="Enlarge character sheet for ' + name + '"' +
             (previewVersion ? '' : ' hidden') + '><img' + source + ' alt="Character sheet for ' + name + '"></button></div>' +
-            '<div><strong>' + name + '</strong> ' + xmlEscape(character.description) +
-            '<div class="mt-2"><button class="btn btn-pastel btn-sm" type="button" disabled data-regenerate-image data-version="' +
+            '<div><h3 class="character-name">' + name + '</h3>' +
+            (character.description ? '<p>' + xmlEscape(character.description) + '</p>' : '') +
+            '<button class="btn story-secondary btn-sm" type="button" disabled data-regenerate-image data-version="' +
             (character.version || '') + '" aria-label="Regenerate character sheet for ' + name + '">Regenerate character sheet</button>' +
-            '<p class="text-muted small mb-0" role="status" data-image-status>' + (character.version ? '' : 'Generating character sheet…') + '</p></div></div></div>';
-    }).join('') : '';
+            '<p class="story-muted small" role="status" data-image-status>' + (character.version ? '' : 'Generating character sheet…') + '</p></div></article>';
+    }).join('') + '</div></section>' : '';
 
     var storyIdea = xmlEscape(config.storyIdea || '');
     var language = xmlEscape(config.language || '');
     var hasOutline = !!outline;
     var outlineBtn = '';
     if (!hasOutline) {
-        outlineBtn = '<button id="generate-btn" class="btn btn-primary btn-sm">Generate outline</button>';
+        outlineBtn = '<button id="generate-btn" class="btn story-primary" type="button">Generate outline</button>';
     }
 
     var coverHtml = '';
     if (hasCover || hasOutline) {
         const imageSource = hasCover ? 'src="' + coverPath + '?v=' + coverVersion + '"' : '';
-        coverHtml = '<div><button class="artwork-zoom story-cover rounded shadow-sm float-md-end ms-md-3 mb-3" type="button" aria-label="Enlarge book cover"' +
+        coverHtml = '<div class="story-hero-artwork"><button class="artwork-zoom story-cover" type="button" aria-label="Enlarge book cover"' +
             (hasCover ? '' : ' hidden') + '><img ' + imageSource + ' alt="Book cover"></button>';
         coverHtml += '</div>';
     }
     const coverControls = hasOutline ?
-        '<button class="btn btn-pastel" type="button" data-regenerate-image data-version="' + (coverVersion || '') + '" disabled>' +
+        '<button class="btn story-secondary btn-sm" type="button" data-regenerate-image data-version="' + (coverVersion || '') + '" disabled>' +
         (hasCover ? 'Regenerate cover' : 'Generate cover') + '</button>' : '';
     const coverStatus = hasOutline ? '<p class="text-muted small mb-0" role="status" data-image-status>' +
         (hasCover ? '' : 'Generating cover…') + '</p>' : '';
@@ -1534,7 +1651,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         ' data-image-path="' + coverPath + '" data-image-kind="cover" data-action="regenerate-cover"' : '';
     const artworkDialog = coverHtml ? '<dialog id="artwork-dialog" aria-label="Enlarged image">' +
         '<button type="button" aria-label="Close enlarged image"><img alt=""></button></dialog>' : '';
-    const chapterControls = chapterImages.length ? '<button id="generate-chapter-images" class="btn btn-pastel" type="button" disabled>' +
+    const chapterControls = chapterImages.length ? '<button id="generate-chapter-images" class="btn story-secondary btn-sm" type="button" disabled>' +
         (chapterImages.every(Boolean) ? 'Regenerate chapter images' : 'Generate chapter images') + '</button>' : '';
     const promptDialog = hasOutline ? '<dialog id="image-prompt-dialog" class="rounded shadow p-3" aria-labelledby="image-prompt-title">' +
         '<h2 id="image-prompt-title" class="h5"></h2>' +
@@ -1545,7 +1662,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
 
     var socialMeta = '';
     if (hasCover) {
-        var metaTitle = xmlEscape(config.title || slug);
+        var metaTitle = storyTitle;
         var metaDesc = xmlEscape((outline && (outline.description || outline.subtitle)) || config.storyIdea || '');
         var pageUrl = base ? (base + '/stories/' + safeSlug + '/index.html') : ('/stories/' + safeSlug + '/index.html');
         socialMeta =
@@ -1562,52 +1679,41 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
 
     return '<!doctype html><html lang="en"><head>' +
         '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-        '<title>Story: ' + xmlEscape(config.title || slug) + '</title>' +
+        '<title>' + storyTitle + '</title>' +
         socialMeta +
         '<link rel="alternate" type="application/rss+xml" title="RSS feed for ' + xmlEscape(config.title || slug) + '" href="/stories/' + safeSlug + '/feed.rss">' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
-        '<style>body{background:linear-gradient(135deg,#fdfbfb 0%,#ebedee 100%);} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} .btn-pastel{background-color:#dbeafe;color:#1e3a8a;border:0;} .btn-pastel:hover{background-color:#bfdbfe;color:#1e3a8a;}' +
-        '.character-card{display:grid;grid-template-columns:min(8rem,30%) minmax(0,1fr);align-items:start;gap:.75rem;background:#f1f8ff;overflow-wrap:anywhere;}' +
-        '.artwork-zoom{border:0;padding:0;overflow:hidden;cursor:zoom-in;} .artwork-zoom img{display:block;width:100%;height:auto;}' +
-        '.character-sheet{width:100%;} .story-cover{width:min(320px,100%);}' +
-        '.chapter-image-thumbnail{width:min(24rem,100%);}' +
-        '#image-prompt-dialog{width:min(28rem,calc(100% - 2rem));border:0;} #image-prompt-dialog::backdrop{background:rgba(0,0,0,.4);}' +
-        '#artwork-dialog{border:0;padding:0;max-width:100vw;max-height:100dvh;background:transparent;overflow:hidden;} #artwork-dialog::backdrop{background:rgba(0,0,0,.85);}' +
-        '#artwork-dialog button{display:block;border:0;padding:0;background:transparent;cursor:zoom-out;} #artwork-dialog img{display:block;width:100vw;height:100dvh;object-fit:contain;}</style>' +
+        '<style>' + STORY_SHELL_CSS + STORY_DETAIL_CSS + '</style>' +
         '</head><body>' +
-        '<div class="container py-4">' +
-        '<div class="card card-soft p-4 mb-4" style="background-color:#fffaf5;">' +
-        '<div' + coverGeneration + '>' +
+        '<main class="story-page">' +
+        '<a class="story-link story-back" href="/storyindex.html">&larr; All stories</a>' +
+        '<header class="story-hero' + (hasCover ? ' with-cover' : '') + '"' + coverGeneration + '>' +
+        '<div class="story-hero-heading"><h1 class="story-heading">' + storyTitle + '</h1>' +
+        (subtitle ? '<p class="story-subtitle">' + subtitle + '</p>' : '') + '</div>' +
         coverHtml +
-        '<h1 class="h3 mb-3">' + xmlEscape(config.title || 'Story') + '</h1>' +
-        '<p class="text-muted mb-1"><strong>Language:</strong> ' + language + '</p>' +
-        '<p class="text-muted"><strong>Story idea:</strong> ' + storyIdea + '</p>' +
-        '<div class="d-flex gap-2 flex-wrap mt-2">' +
-        '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/outline.json">Outline JSON</a>' +
-        '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/feed.rss">Feed</a>' +
-        '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/' + safeSlug + '.epub">Download (epub)</a>' +
-        '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/audio/' + safeSlug + '.m3u">Playlist (m3u)</a>' +
-        '<a class="btn btn-pastel" target="_blank" href="/stories/' + safeSlug + '/audio/' + safeSlug + '.zip">Download all audio (zip)</a>' +
-        coverControls +
-        chapterControls +
-        '</div>' +
+        (synopsis ? '<p class="story-synopsis">' + synopsis + '</p>' : '') +
+        '<div class="story-actions"><nav class="story-links" aria-label="Story navigation">' +
+        (chapterSection ? '<a class="btn story-primary" href="#chapters">Chapters</a>' +
+            '<a class="btn story-secondary" href="' + storyPath + '/' + safeSlug + '.epub">Download EPUB</a>' : outlineBtn) +
+        (characters.length ? '<a class="story-link" href="#characters">Characters</a>' : '') +
+        '</nav>' +
         coverStatus +
         (chapterControls ? '<p id="chapter-image-status" class="text-muted small mb-0" role="status"></p>' : '') +
-        '<div class="clearfix"></div>' +
-        '</div>' +
-        '</div>' +
-        '<div class="card card-soft p-4 mb-4" style="background-color:#f6ffed;">' +
-        '<div class="d-flex justify-content-between align-items-center mb-3"><h3 class="h5 mb-0">Outline</h3>' +
-        outlineBtn +
-        '</div>' +
-        '<div id="status" class="text-muted small mb-3"></div>' +
-        outlineMeta +
-        charactersHtml +
-        '</div>' +
-        '<div class="card card-soft p-4" style="background-color:#fff;">' +
+        '<p id="status" class="story-muted small" role="status"></p>' +
+        (hasOutline ? '<details class="story-tools"><summary>Story tools</summary>' +
+            '<div class="story-links">' + coverControls + chapterControls + '</div>' +
+            '<div class="story-links small">' +
+            '<a class="story-link" href="' + storyPath + '/outline.json">Outline JSON</a>' +
+            '<a class="story-link" href="' + storyPath + '/feed.rss">RSS feed</a>' +
+            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
+            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a></div>' +
+            (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
+            (storyIdea && outline.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +
+            '</details>' : '') +
+        '</div></header>' +
         chapterSection +
-        '</div>' +
-        '</div>' +
+        charactersHtml +
+        '</main>' +
         artworkDialog +
         promptDialog +
         '<script nonce="' + nonce + '">' +
@@ -1655,6 +1761,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                         await replacement.decode();
                         image.src = replacement.src;
                         preview.hidden = false;
+                        if (imageKind === 'cover') container.classList.add('with-cover');
                         regenerate.textContent = 'Regenerate ' + imageKind;
                         displayedVersion = version;
                     }
@@ -1792,54 +1899,55 @@ async function listStories(baseDir) {
         } catch (e) {
             conf = {};
         }
-        const outlineReady = await fileExists(p.outline);
+        const outline = await loadOutline(p).catch(() => null);
         stories.push({
             slug: slug,
-            title: conf.title || slug,
-            language: conf.language || '',
-            idea: conf.storyIdea || conf.storyPrompt || '',
+            title: outline?.title || conf.title || slug,
+            description: outline?.description || outline?.subtitle || conf.storyIdea || conf.storyPrompt || '',
             coverReady: await fileExists(p.cover),
-            outlineReady: outlineReady
+            outlineReady: Boolean(outline)
         });
     }
     return stories;
 }
 
 function buildStoryListHtml(stories) {
-    var cards = '';
-    if (!stories || stories.length === 0) {
-        cards = '<div class="alert alert-info">No stories found yet. Add a folder under stories/&lt;slug&gt;/ with a config.json to begin.</div>';
-    } else {
-        for (var i = 0; i < stories.length; i++) {
-            var s = stories[i];
-            // Only request existing artwork. A missing cover would start billable generation.
-            const thumbnail = s.coverReady
-                ? '<img loading="lazy" width="112" height="112" class="float-end rounded ms-3 mb-2" alt="" src="/stories/' +
-                    xmlEscape(s.slug) + '/cover.jpg">'
-                : '';
-            cards += '<div class="card card-soft mb-3" style="background-color:#fffaf5;">' +
-                '<div class="card-body">' + thumbnail +
-                '<div class="d-flex justify-content-between flex-wrap align-items-start mb-2">' +
-                '<div><h2 class="h5 mb-1">' + xmlEscape(s.title) + '</h2>' +
-                '<div class="text-muted small">Slug: ' + xmlEscape(s.slug) + ' • Language: ' + xmlEscape(s.language) + '</div></div>' +
-                '<span class="badge ' + (s.outlineReady ? 'bg-success' : 'bg-warning text-dark') + '">' + (s.outlineReady ? 'Outline ready' : 'Outline pending') + '</span>' +
-                '</div>' +
-                '<p class="mb-3">' + xmlEscape(s.idea) + '</p>' +
-                '<a class="btn btn-primary btn-sm" href="/stories/' + xmlEscape(s.slug) + '/index.html">Open story</a>' +
-                '</div></div>';
-        }
-    }
+    const cards = stories.map(story => {
+        const url = '/stories/' + xmlEscape(story.slug);
+        // Request only saved covers. A request for missing artwork can start generation.
+        const cover = story.coverReady ? '<img loading="lazy" decoding="async" alt="" src="' + url + '/cover.jpg">' : '';
+        return '<article class="library-card"><a class="library-book" href="' + url + '/index.html">' +
+            '<div class="library-jacket' + (cover ? '' : ' library-jacket-empty') + '">' + cover + '</div>' +
+            '<div class="library-copy"><h2>' + xmlEscape(story.title) + '</h2>' +
+            (story.description ? '<p class="library-description">' + xmlEscape(story.description) + '</p>' : '') +
+            (!story.outlineReady ? '<p class="library-draft">Outline pending</p>' : '') +
+            '</div></a></article>';
+    }).join('');
 
     return '<!doctype html><html lang="en"><head>' +
         '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<title>Story Index</title>' +
         '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">' +
-        '<style>body{background:linear-gradient(135deg,#fdfbfb 0%,#ebedee 100%);} .card-soft{border:0;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.08);} </style>' +
+        '<style>' + STORY_SHELL_CSS + `
+            .library-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:1rem;margin-bottom:clamp(1rem,3vw,2rem)}
+            .library-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr));gap:clamp(1rem,3vw,1.8rem)}
+            .library-card{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:1rem}
+            .library-book{display:block;height:100%;padding:1rem;color:var(--ink);text-decoration:none;border-radius:inherit}
+            .library-book:hover,.library-book:focus-visible{color:var(--accent);outline:2px solid #627e6b;outline-offset:3px}
+            .library-jacket{position:relative;display:grid;isolation:isolate;aspect-ratio:3/2;margin:0 .45rem .9rem 0;border-radius:.2rem .55rem .55rem .2rem;background:#3d4c40;box-shadow:.26rem .28rem 0 #e7dbc8,.43rem .47rem 0 #c9b9a2,.5rem .7rem .75rem #3929182b}
+            .library-jacket img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:inherit}
+            .library-jacket::after{content:'';position:absolute;inset:0 auto 0 0;width:.7rem;border-radius:.2rem 0 0 .2rem;background:linear-gradient(90deg,#1819136b,#fff8e83b,#18191331);pointer-events:none}
+            .library-jacket-empty{background:linear-gradient(145deg,#596858,#354539)}
+            .library-copy h2{font:500 1.55rem/1.16 Georgia,serif;margin:0 0 .45rem;overflow-wrap:anywhere}
+            .library-description,.library-draft{margin:0;color:var(--soft-ink);overflow-wrap:anywhere}
+            .library-description{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;font-size:.95rem;line-height:1.45}
+            .library-draft{margin-top:.65rem;font-size:.85rem}
+        ` + '</style>' +
         '</head><body>' +
-        '<div class="container py-4">' +
-        '<div class="mb-4"><h1 class="h3">Stories</h1><p class="text-muted">Available story configurations detected under stories/.</p><a class="btn btn-primary" href="/weaver/">Open Dreamweaver</a></div>' +
-        cards +
-        '</div>' +
+        '<main class="story-page"><header class="library-header"><h1 class="story-heading">Stories</h1>' +
+        '<a class="btn story-primary" href="/weaver/">Open Dreamweaver</a></header>' +
+        (cards ? '<div class="library-grid">' + cards + '</div>' : '<p class="story-muted">No stories available yet.</p>') +
+        '</main>' +
         '</body></html>';
 }
 
