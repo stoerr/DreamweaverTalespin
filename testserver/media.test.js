@@ -58,7 +58,9 @@ test('atomic imports, normalized Markdown and canonical media links', async t =>
     assert.equal((await get('chapters/001.md')).body, header + verse + '\n');
     assert.equal(await fs.readFile(chapter, 'utf8'), chapterText);
     const link = 'https://books.example/stories/secret/audio/001.mp3';
-    assert.ok((await get('audio/secret.m3u')).body.includes(link));
+    const m3u = await get('audio/secret.m3u');
+    assert.equal(m3u.status, 200);
+    assert.deepEqual(m3u.body.split('\n').filter(line => line && !line.startsWith('#')), ['000.mp3', '001.mp3']);
     assert.ok(playlist({chapters: [{title}]}).endsWith('\n001.mp3\n'));
     assert.equal((await get('chapters/001.mp3')).status, 404);
     const introHead = await get('audio/000.mp3', 'HEAD');

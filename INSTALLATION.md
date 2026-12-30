@@ -148,8 +148,10 @@ Alternatively, stories exported from the browser app ("Export Story Data") can b
 ## Media downloads
 
 Set `baseUrl` to the address reachable by your player. The fallback is http://localhost:<port>.
-The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` and the RSS feed link to
-`/stories/<slug>/audio/000.mp3` (the video introduction), followed by chapters starting at `001.mp3`. The ZIP includes 000.mp3 first and a separate relative playlist.
+The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` uses relative filenames: `000.mp3`
+(the video introduction), followed by `001.mp3`, `002.mp3`, and so on. They refer to files
+in the same audio directory as the playlist. The ZIP includes the same relative playlist
+and all MP3s. The RSS feed uses full URLs built from `baseUrl`.
 
 MP3s contain ID3v2.3 title, album, artist and track tags. Available book covers and chapter
 illustrations are embedded directly as front-cover and illustration pictures; players may display

@@ -146,7 +146,7 @@ Responses:
 • GET /stories/{slug}/audio/{slug}.m3u
 
 Responses:
-• 200 OK + audio/x-mpegurl: M3U playlist with absolute entries using baseUrl, starting with 000.mp3 (Introduction), followed by every chapter MP3. Includes #EXTM3U and #EXTINF lines with chapter titles when available.
+• 200 OK + audio/x-mpegurl: M3U playlist with relative filenames in the same audio directory, starting with 000.mp3 (Introduction), followed by 001.mp3, 002.mp3, etc. The HTTP and ZIP playlists have identical entries and do not depend on baseUrl. Includes #EXTM3U and #EXTINF lines with chapter titles when available.
 • 404 Not Found if {slug} or config.json missing.
 
 2.7 Audio archive
@@ -212,5 +212,5 @@ Responses:
 • Build ZIP and EPUB downloads to temporary files, then publish and reuse completed archives. The ZIP playlist uses local filenames.
 • EPUBs include the cover, saved chapter illustrations, and a Characters section for saved character sheets. The EPUB title includes the subtitle when available. The story description is stored as separate metadata. The server rebuilds a cached EPUB when its metadata or artwork changes.
 • EPUB metadata identifies Dreamweaver Talespin as the author and www.stoerr.net as the publisher. The publication date comes from the outline's generation timestamp, with the outline file's timestamp as a fallback for older stories and SPA imports.
-• Build the feed and HTTP playlist per request with the configured baseUrl or localhost and the listening port. Enclosure lengths are zero until the audio exists.
+• Build the feed per request with the configured baseUrl or localhost and the listening port. HTTP M3U playlists use relative MP3 filenames, just like the ZIP playlist. Enclosure lengths are zero until the audio exists.
 • Import a validated version 1 story into a temporary directory, then rename it into place. Duplicate or concurrent imports return 409. Use a new slug for a new version.

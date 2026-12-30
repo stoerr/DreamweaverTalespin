@@ -68,6 +68,7 @@ background.
   Refresh embedded artwork in cached MP3s without regenerating or re-encoding speech.
   Expose the video's title/subtitle/short-description narration as audio/000.mp3 with track number 0 and book-cover art.
   Reuse the cached video-introduction narration, and include 000.mp3 first in audio playlists, RSS and the all-audio ZIP.
+  M3U playlists use relative filenames (000.mp3, 001.mp3, etc.) for both HTTP access and ZIP downloads.
 - Add book titles and subtitles to cover title cards with OpenAI image editing, using the original cover as a reference.
   Cache the separate edited image for the video introduction and story list; keep the original cover unchanged.
   Do not render cover titles with FFmpeg.
