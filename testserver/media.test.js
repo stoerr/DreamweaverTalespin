@@ -9,7 +9,7 @@ const {finished} = require('node:stream/promises');
 const {handleRequest} = require('../storyserver/mapper');
 const {playlist} = require('../storyserver/media');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardLayout, titleCardArgs,
-    chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
+    titleCardPrompt, titleCardCacheKey, videoEncoderArgs, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
 const {importStoryFromExport} = require('../storyserver/storygen');
 const normalize = require('../docs/chapter-body');
 
@@ -184,4 +184,23 @@ test('video introduction uses book metadata and safe title/subtitle text files',
     assert.ok(!titleCardArgs('cover.jpg', 'title-card.jpg', titleCardLayout('Title', '')).join(' ').includes('subtitle.txt'));
     const wrapped = titleCardLayout('A very long book title that should wrap over multiple lines', '');
     assert.ok(wrapped.titleText.includes('\n'));
+});
+
+
+test('FFmpeg without drawtext passes the encoder preflight and can use an edited title card', () => {
+    const preflight = videoEncoderArgs();
+    assert.ok(!preflight.join(' ').includes('drawtext'));
+    assert.equal(preflight[preflight.indexOf('-c:v') + 1], 'libx264');
+    assert.equal(preflight[preflight.indexOf('-c:a') + 1], 'aac');
+    const config = {imageModel: 'gpt-image-2.5-flare', imageQuality: 'low'};
+    const intro = {title: 'Die zwölf Nächte', subtitle: 'Eine Geschichte', text: 'Not printed on the card'};
+    assert.ok(titleCardPrompt(intro).endsWith(JSON.stringify({title: intro.title, subtitle: intro.subtitle})));
+    assert.ok(!titleCardPrompt(intro).includes(intro.text));
+    assert.ok(!titleCardPrompt({...intro, subtitle: ''}).includes('"subtitle"'));
+    const key = titleCardCacheKey(intro, 'cover-v1', config);
+    assert.equal(key, titleCardCacheKey({...intro, text: 'Changed description'}, 'cover-v1', config));
+    assert.notEqual(key, titleCardCacheKey(intro, 'cover-v2', config));
+    assert.notEqual(key, titleCardCacheKey({...intro, title: 'New title'}, 'cover-v1', config));
+    assert.notEqual(key, titleCardCacheKey(intro, 'cover-v1', {...config, imageQuality: 'medium'}));
+    assert.ok(!chapterVideoArgs('edited-title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}).join(' ').includes('drawtext'));
 });

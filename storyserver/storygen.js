@@ -3,7 +3,8 @@ const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
-const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, checkVideoEncoder, publishVideo} = require('./video');
+const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
+    checkVideoEncoder, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -108,7 +109,9 @@ function pathForStory(baseDir, slug) {
         videoFile: path.join(storyDir, slug + '.mp4'),
         videoCache: path.join(storyDir, '.video-sources.json'),
         videoIntroAudio: path.join(storyDir, '.video-intro.pcm'),
-        videoIntroCache: path.join(storyDir, '.video-intro.json')
+        videoIntroCache: path.join(storyDir, '.video-intro.json'),
+        videoTitleCard: path.join(storyDir, '.video-title-card.jpg'),
+        videoTitleCardCache: path.join(storyDir, '.video-title-card.json')
     };
 }
 
@@ -1247,6 +1250,31 @@ async function ensureVideoIntro(slug, paths, config, sources) {
     }), 'utf8');
 }
 
+async function ensureVideoTitleCard(slug, paths, config, sources) {
+    if (await canRenderImageCaption()) return null;
+    // Some lightweight FFmpeg builds omit drawtext. Reuse an edited title
+    // card if the cover, title/subtitle and image settings are unchanged.
+    const key = titleCardCacheKey(sources.intro, sources.coverVersion, config);
+    const previous = await fs.promises.readFile(paths.videoTitleCardCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    const version = await getImageVersion(paths.videoTitleCard);
+    if (version && previous === JSON.stringify({key, version})) return paths.videoTitleCard;
+    logInfo('FFmpeg drawtext unavailable; generating video title card with OpenAI for ' + slug);
+    const cover = await fs.promises.readFile(paths.cover);
+    if (await getImageVersion(paths.cover) !== sources.coverVersion)
+        throw new Error('Book cover changed during title card preparation; retry');
+    await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
+        {...config, imageSize: '1280x720'}, [cover]);
+    if (await getImageVersion(paths.cover) !== sources.coverVersion)
+        throw new Error('Book cover changed during title card generation; retry');
+    await writeFileAtomic(paths.videoTitleCardCache, JSON.stringify({
+        key, version: await getImageVersion(paths.videoTitleCard)
+    }), 'utf8');
+    return paths.videoTitleCard;
+}
+
 function ensureStoryVideo(slug, paths, config) {
     return generateOnce('video:' + paths.base, () => {
         const job = videoQueue.then(async () => {
@@ -1270,10 +1298,11 @@ function ensureStoryVideo(slug, paths, config) {
             const sources = await collectVideoSources(paths, currentOutline, config, slug);
             requireVideoImages(sources);
             if (sources.missingAudio.length || !sources.coverVersion) throw new Error('Video source media unavailable');
+            const titleCard = await ensureVideoTitleCard(slug, paths, config, sources);
             logInfo('Rendering video introduction for ' + slug);
             await publishVideo(paths.videoFile, sources.chapters, {
                 title: sources.intro.title,
-                intro: sources.intro,
+                intro: {...sources.intro, titleCard},
                 onProgress(completed, total) {
                     logInfo(completed === total ? 'Combining chapter videos for ' + slug :
                         'Rendering video chapter ' + (completed + 1) + '/' + total + ' of ' + slug);

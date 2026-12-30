@@ -93,14 +93,32 @@ function concatVideoArgs(output, title) {
     ];
 }
 
-async function checkVideoEncoder(cwd) {
-    // Detect absent H.264/AAC encoders or drawtext/default font before any paid generation.
-    await runTool('ffmpeg', [
+function videoEncoderArgs() {
+    // Only the required encoders, not the optional drawtext filter.
+    return [
         '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=16x16:r=24',
         '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '0.1',
-        '-vf', 'drawtext=text=Title:fontcolor=white:fontsize=8',
         '-c:v', 'libx264', '-c:a', 'aac', '-f', 'null', '-'
-    ], cwd);
+    ];
+}
+
+async function checkVideoEncoder(cwd) {
+    await runTool('ffmpeg', videoEncoderArgs(), cwd);
+}
+
+function titleCardPrompt(intro) {
+    return 'Edit the attached book cover illustration into a 16:9 audiobook opening title card. ' +
+        'Preserve the original artwork, composition, characters, and colors as closely as possible. ' +
+        'Add highly legible, accurately spelled typography, with an unobtrusive dark translucent band where needed. ' +
+        'Keep all typography well within the central 80% of the image so it will not be cropped. ' +
+        'Render only the following exact title and, if supplied, subtitle. Preserve their original language, punctuation and capitalization; ' +
+        'do not translate, paraphrase, add labels, or add any other text.\n' +
+        JSON.stringify({title: intro.title, ...(intro.subtitle ? {subtitle: intro.subtitle} : {})});
+}
+
+function titleCardCacheKey(intro, coverVersion, config) {
+    return createHash('sha256').update(JSON.stringify([titleCardPrompt(intro), coverVersion,
+        config.imageModel, config.imageQuality, '1280x720'])).digest('hex');
 }
 
 async function snapshot(source, target) {
@@ -124,12 +142,17 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
         }
         // Render the title card once, then encode the intro with the same
         // stream parameters as the chapters for lossless MP4 concatenation.
-        await snapshot(intro.image, path.join(dir, 'cover.jpg'));
         await snapshot(intro.audio, path.join(dir, 'intro.pcm'));
-        const layout = titleCardLayout(intro.title, intro.subtitle);
-        await fs.writeFile(path.join(dir, 'title.txt'), layout.titleText, 'utf8');
-        await fs.writeFile(path.join(dir, 'subtitle.txt'), layout.subtitleText, 'utf8');
-        await runTool('ffmpeg', titleCardArgs('cover.jpg', 'title-card.jpg', layout), dir);
+        if (intro.titleCard) {
+            // The image already contains the typography; no drawtext required.
+            await snapshot(intro.titleCard, path.join(dir, 'title-card.jpg'));
+        } else {
+            await snapshot(intro.image, path.join(dir, 'cover.jpg'));
+            const layout = titleCardLayout(intro.title, intro.subtitle);
+            await fs.writeFile(path.join(dir, 'title.txt'), layout.titleText, 'utf8');
+            await fs.writeFile(path.join(dir, 'subtitle.txt'), layout.subtitleText, 'utf8');
+            await runTool('ffmpeg', titleCardArgs('cover.jpg', 'title-card.jpg', layout), dir);
+        }
         await runTool('ffmpeg', chapterVideoArgs('title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}), dir, VIDEO_TIMEOUT);
         const entries = ["file 'intro.mp4'"];
         for (let i = 0; i < chapters.length; i++) {
@@ -153,4 +176,5 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
 }
 
 module.exports = {VIDEO_FORMAT_VERSION, CHAPTER_PAUSE_MS, bookIntro, introNarrationKey, titleCardLayout,
-    titleCardArgs, chapterVideoArgs, concatVideoArgs, checkVideoEncoder, publishVideo};
+    titleCardArgs, titleCardPrompt, titleCardCacheKey, chapterVideoArgs, concatVideoArgs, videoEncoderArgs,
+    checkVideoEncoder, publishVideo};

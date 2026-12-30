@@ -75,5 +75,5 @@ Audiobook video export
 ----------------------
 On a story page, open Story tools and choose Play video (MP4).
 Prepare all chapter illustrations first; missing chapter audio is synthesized as needed.
-The new tab waits for the server to render a 1280x720 H.264/AAC MP4. The video opens with the book cover, title and subtitle, with spoken title, subtitle and short description; missing cover art is generated as needed. FFmpeg must support drawtext and a default font. Each chapter starts with a two-second silent pause on its image. Intro narration and existing chapter audio are reused when possible.
+The new tab waits for the server to render a 1280x720 H.264/AAC MP4. The video opens with the book cover, title and subtitle, with spoken title, subtitle and short description; missing cover art is generated as needed. If FFmpeg lacks drawtext or a default font, the server uses OpenAI image editing to add the title and subtitle to a separate cached cover image (the original cover is not modified). Each chapter starts with a two-second silent pause on its image. Intro narration and existing chapter audio are reused when possible.
 When rendering finishes, the browser plays the MP4; use the browser's save or download controls if needed. If the request times out, retry the same link; the render continues. One current MP4 is cached per story.
