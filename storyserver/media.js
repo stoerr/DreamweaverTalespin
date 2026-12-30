@@ -11,11 +11,11 @@ const MAX_PAUSE_SECONDS = 2;
 const SILENCE_WINDOW_SAMPLES = Math.round(SAMPLE_RATE * 0.1);
 const SILENCE_DEVIATION = 0.05 * 32768;
 
-function playlist(outline, prefix = '') {
-    const lines = ['#EXTM3U', '#EXTINF:-1,Introduction', prefix + filename(0)];
+function playlist(outline) {
+    const lines = ['#EXTM3U', '#EXTINF:-1,Introduction', filename(0)];
     outline.chapters.forEach((ch, i) => {
         const title = ch.chaptertitle || ch.title || ('Chapter ' + (i + 1));
-        lines.push('#EXTINF:-1,' + title.replace(/[\r\n]+/g, ' '), prefix + filename(i + 1));
+        lines.push('#EXTINF:-1,' + title.replace(/[\r\n]+/g, ' '), filename(i + 1));
     });
     return lines.join('\n') + '\n';
 }

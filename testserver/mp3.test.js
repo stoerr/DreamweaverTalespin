@@ -127,9 +127,10 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     assert.equal(await consume(await serveZip(slug, config)), 'archive-1');
     assert.equal(archives.length, 1);
     const playlist = (await servePlaylist(slug, config)).body;
-    assert.ok(playlist.indexOf('/000.mp3') < playlist.indexOf('/001.mp3'));
+    assert.deepEqual(playlist.split('\n').filter(line => line && !line.startsWith('#')), ['000.mp3', '001.mp3']);
     const relative = await fs.readFile(path.join(audioDir, slug + '.m3u'), 'utf8');
-    assert.ok(relative.indexOf('\n000.mp3\n') < relative.indexOf('\n001.mp3\n'));
+    assert.equal(playlist, relative);
+    assert.equal((await servePlaylist(slug, {storiesDir})).body, relative);
     const feed = (await serveFeed(slug, config)).body;
     assert.ok(feed.indexOf('/000.mp3') < feed.indexOf('/001.mp3'));
     assert.match(feed, /audio-book-introduction/);

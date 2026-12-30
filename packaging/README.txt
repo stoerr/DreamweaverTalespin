@@ -86,5 +86,6 @@ Audio introduction and archives
 The video introduction (title, subtitle and short description) is also available as
 /stories/<slug>/audio/000.mp3, with track number 0 and book-cover artwork. It reuses
 the video narration cache. The playlist, RSS and Download all audio ZIP include
-000.mp3 before chapters 001.mp3, 002.mp3, and so on. Old ZIPs rebuild automatically;
+000.mp3 before chapters 001.mp3, 002.mp3, and so on. Both the HTTP and ZIP M3U
+playlists use relative filenames in the same directory. Old ZIPs rebuild automatically;
 updated pictures are embedded without generating or re-encoding chapter speech.

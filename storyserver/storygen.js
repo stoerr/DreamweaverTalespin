@@ -1610,8 +1610,7 @@ async function servePlaylist(slug, serverConfig) {
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
     const outline = outlineResult.outline;
-    const prefix = serverConfig.baseUrl.replace(/\/+$/, '') + '/stories/' + slug + '/audio/';
-    return buildPlaylistResponse(playlist(outline, prefix));
+    return buildPlaylistResponse(playlist(outline));
 }
 
 function renderChapterImage(slug, index, version, thumbnail = false) {
