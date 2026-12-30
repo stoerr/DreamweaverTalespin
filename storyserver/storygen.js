@@ -508,7 +508,8 @@ async function ensureAudio(index, slug, paths, outline, config) {
         if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
         const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
         logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-        const buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice, instructions: config.ttsInstructions});
+        const buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice,
+            instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
         const cover = await fileExists(paths.cover) ? paths.cover : null;
         await publishMp3(file, buffers, index, config, cover);
         logInfo('Finished audio for chapter ' + index + ' of story ' + slug);

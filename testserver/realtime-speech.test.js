@@ -1,7 +1,7 @@
 // Offline tests for server migration to the shared Realtime narration transport.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {Connection, splitText, SAMPLE_RATE, wavBlob, TranscriptValidator} = require('../docs/realtime-speech');
+const {Connection, splitText, SAMPLE_RATE, wavBlob, TranscriptValidator, NarrationStats} = require('../docs/realtime-speech');
 const {textToSpeech, normalizeSpeechModel, normalizeSpeechVoice} = require('../storyserver/openai');
 
 test('legacy server speech settings migrate to supported Realtime settings', () => {
@@ -126,7 +126,8 @@ test('a divergent realtime response sends response.cancel with its ID before rej
     await connection.ready;
     const expected = 'The traveler walked slowly through the garden until the rain began to fall. ' +
         'He sought shelter under a large oak tree and waited for the sun.';
-    const result = connection.speak(expected, () => {});
+    const stats = new NarrationStats('test chapter', 1);
+    const result = connection.speak(expected, () => {}, {stats, segment: 1});
     const rejected = assert.rejects(result, /narration|deviates/);
     await Promise.resolve();
     const create = socket.sent.find(event => event.type === 'response.create');
@@ -141,5 +142,28 @@ test('a divergent realtime response sends response.cancel with its ID before rej
     assert.deepEqual(socket.sent.find(event => event.type === 'response.cancel'),
         {type: 'response.cancel', response_id: 'resp_test'});
     assert.ok(logs.some(message => /response.cancel sent/.test(message)));
+    assert.ok(logs.some(message => /Realtime transcript difference/.test(message)));
+    stats.logSummary('failed');
+    const summary = JSON.parse(logs.at(-1).split('Realtime narration statistics: ')[1]);
+    assert.equal(summary.attempts, 1);
+    assert.equal(summary.validationRejections, 1);
+    assert.equal(summary.responseCancels, 1);
+    assert.ok(summary.differences > 0);
     assert.equal(connection.closed, true);
+});
+
+
+test('differences are logged immediately, deduplicated and distinguish source repetitions', () => {
+    const diffs = [];
+    const validator = new TranscriptValidator('The cat sat on the mat.', (diff, repetition) => diffs.push({diff, repetition}));
+    validator.check('The bat sat');
+    assert.ok(diffs.some(({diff}) => diff.expected === 'c' && diff.spoken === 'b'));
+    const count = diffs.length;
+    validator.check('The bat sat');
+    assert.equal(diffs.length, count);
+    const repeated = new TranscriptValidator('A bell rings.', (diff, repetition) => diffs.push({diff, repetition}));
+    assert.throws(() => repeated.check('A bell rings. A bell rings.'), /Repeated or extra narration/);
+    assert.ok(diffs.some(({repetition}) => repetition));
+    const intentional = new TranscriptValidator('A bell rings. A bell rings.', () => assert.fail('Unexpected difference'));
+    intentional.check('A bell rings. A bell rings.', true);
 });

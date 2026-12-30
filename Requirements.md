@@ -57,6 +57,9 @@ background.
   Compare each incoming output-audio-transcript delta against the original text prefix; cancel a clearly divergent or
   repetitive response with `response.cancel` and its response ID, log the rejection, and discard its buffered audio.
   Validate the complete transcript for omissions and deviations before playback or storage, and limit retries.
+  Log each newly observed normalized transcript difference immediately, with source and spoken excerpts (maximum 80
+  characters each). At the end of chapter narration, including interruption/failure, log counts of generation
+  attempts, completed responses, retries, differences, suspected repetition attempts, validation rejections and cancels.
   Do not remove intentional repeated text.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
