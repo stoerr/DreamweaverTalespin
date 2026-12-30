@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
-const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {VIDEO_FORMAT_VERSION, checkVideoEncoder, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -103,7 +104,9 @@ function pathForStory(baseDir, slug) {
         zipFile: path.join(audioDir, slug + '.zip'),
         playlistFile: path.join(audioDir, slug + '.m3u'),
         epubFile: path.join(storyDir, slug + '.epub'),
-        epubArtworkCache: path.join(storyDir, '.epub-artwork.json')
+        epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
+        videoFile: path.join(storyDir, slug + '.mp4'),
+        videoCache: path.join(storyDir, '.video-sources.json')
     };
 }
 
@@ -1180,6 +1183,125 @@ async function serveChapterImageGeneration(slug, serverConfig, method, chapterIn
     return buildPendingImage();
 }
 
+// One expensive video job at a time on the small story server. Downloads
+// and status requests never initiate new paid generation.
+let activeVideo = null;
+const videoFailures = new Set();
+
+async function collectVideoSources(paths, outline) {
+    const chapters = await Promise.all(outline.chapters.map(async (_, i) => {
+        const image = paths.chapterImage(i + 1);
+        const audio = paths.audioFile(i + 1);
+        const [imageVersion, audioVersion] = await Promise.all([getImageVersion(image), getImageVersion(audio)]);
+        return {image, audio, imageVersion, audioVersion};
+    }));
+    return {
+        chapters,
+        missingImages: chapters.flatMap((chapter, i) => chapter.imageVersion ? [] : [i + 1]),
+        missingAudio: chapters.flatMap((chapter, i) => chapter.audioVersion ? [] : [i + 1]),
+        signature: JSON.stringify({format: VIDEO_FORMAT_VERSION, outline: await getImageVersion(paths.outline),
+            sources: chapters.map(({imageVersion, audioVersion}) => [imageVersion, audioVersion])})
+    };
+}
+
+async function videoIsCurrent(paths, sources) {
+    if (sources.missingImages.length || sources.missingAudio.length || !await fileExists(paths.videoFile)) return false;
+    const previous = await fs.promises.readFile(paths.videoCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    return previous === sources.signature;
+}
+
+function videoStatus(status, fields = {}, statusCode = 200) {
+    return {statusCode, headers: {'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+        ...(statusCode === 202 ? {'Retry-After': '3'} : {})},
+        body: JSON.stringify({status, ...fields})};
+}
+
+function videoProgress(job) {
+    return videoStatus('pending', {phase: job.phase, completed: job.completed, total: job.total}, 202);
+}
+
+async function buildStoryVideo(slug, paths, outline, config, job) {
+    try {
+        logInfo('Preparing video for story ' + slug);
+        await checkVideoEncoder(paths.base);
+        for (let i = 1; i <= outline.chapters.length; i++) {
+            await ensureAudio(i, slug, paths, outline, config);
+            job.completed = i;
+        }
+        const sources = await collectVideoSources(paths, outline);
+        if (sources.missingImages.length || sources.missingAudio.length) throw new Error('Chapter media unavailable');
+        await publishVideo(paths.videoFile, sources.chapters, {
+            title: outline.title || config.title || slug,
+            onProgress(completed, total) {
+                job.phase = completed === total ? 'finalizing' : 'rendering';
+                job.completed = completed;
+            },
+            async beforePublish() {
+                const current = await collectVideoSources(paths, outline);
+                if (current.signature !== sources.signature) throw new Error('Chapter media changed during video rendering; retry');
+            }
+        });
+        await writeFileAtomic(paths.videoCache, sources.signature, 'utf8');
+        logInfo('Finished video for story ' + slug);
+    } catch (error) {
+        videoFailures.add(paths.base);
+        logError('Failed generating video for story ' + slug, error);
+    } finally {
+        if (activeVideo === job) activeVideo = null;
+    }
+}
+
+async function serveVideoGeneration(slug, serverConfig, method) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    const raw = await loadStoryConfig(paths);
+    if (!raw) return buildMissing();
+    const outline = await loadOutline(paths);
+    if (!outline?.chapters?.length) return videoStatus('no-outline', {}, method === 'POST' ? 409 : 200);
+    if (activeVideo?.story === paths.base) return videoProgress(activeVideo);
+    const sources = await collectVideoSources(paths, outline);
+    if (activeVideo?.story === paths.base) return videoProgress(activeVideo);
+    if (sources.missingImages.length) {
+        return videoStatus('missing-images', {chapters: sources.missingImages}, method === 'POST' ? 409 : 200);
+    }
+    if (await videoIsCurrent(paths, sources)) return videoStatus('ready');
+    if (method !== 'POST') {
+        return videoStatus(videoFailures.has(paths.base) ? 'failed' : 'not-generated',
+            {missingAudio: sources.missingAudio.length});
+    }
+    // Recheck after asynchronous filesystem reads: simultaneous starts share
+    // this job, while another story cannot occupy the encoder as well.
+    if (activeVideo?.story === paths.base) return videoProgress(activeVideo);
+    if (activeVideo) return videoStatus('busy', {}, 409);
+    videoFailures.delete(paths.base);
+    const job = {story: paths.base, phase: 'audio', completed: 0, total: outline.chapters.length};
+    activeVideo = job;
+    const config = normalizeStoryConfig(raw, serverConfig);
+    config.slug = slug;
+    config.storiesDir = serverConfig.storiesDir || STORIES_DIR;
+    // Do not hold an HTTP request open for a long audiobook render.
+    void buildStoryVideo(slug, paths, outline, config, job);
+    return videoProgress(job);
+}
+
+async function serveStoryVideo(slug, serverConfig, method, range) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    if (!await fileExists(paths.config)) return buildMissing();
+    const outline = await loadOutline(paths);
+    if (!outline?.chapters?.length) return buildMissing();
+    if (activeVideo?.story === paths.base) return videoProgress(activeVideo);
+    if (!await videoIsCurrent(paths, await collectVideoSources(paths, outline))) {
+        return {statusCode: 404, headers: {'Cache-Control': 'no-store', 'Content-Type': 'text/plain'},
+            body: method === 'HEAD' ? undefined : 'No current video. Generate it on the story page first.'};
+    }
+    const result = await mediaResponse(paths.videoFile, method, range, 'video/mp4');
+    result.headers['Content-Disposition'] = 'attachment; filename="' + slug + '.mp4"';
+    result.headers['Cache-Control'] = 'no-store';
+    return result;
+}
+
 async function serveZip(slug, serverConfig) {
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
     const paths = pathForStory(baseDir, slug);
@@ -1429,6 +1551,96 @@ const IMAGE_PROMPT_DIALOG_SCRIPT = `
     }
 `;
 
+const VIDEO_GENERATION_SCRIPT = `
+    function setupVideoGeneration(slug, openAdminDialog) {
+        const button = document.getElementById('generate-video');
+        if (!button) return;
+        const link = document.getElementById('download-video');
+        const status = document.getElementById('video-status');
+        const endpoint = '/stories/' + slug + '/video-generation';
+        let pollTimer;
+        let pollRevision = 0;
+
+        function show(data) {
+            button.disabled = data.status === 'pending';
+            button.hidden = data.status === 'ready';
+            link.hidden = data.status !== 'ready';
+            switch (data.status) {
+                case 'ready':
+                    status.textContent = 'Video ready.';
+                    break;
+                case 'pending':
+                    status.textContent = data.phase === 'audio'
+                        ? 'Preparing chapter audio (' + data.completed + '/' + data.total + ')…'
+                        : data.phase === 'finalizing' ? 'Combining chapter videos…'
+                            : 'Rendering chapter ' + (data.completed + 1) + ' of ' + data.total + '…';
+                    clearTimeout(pollTimer);
+                    pollTimer = setTimeout(poll, 3000);
+                    break;
+                case 'missing-images':
+                    status.textContent = 'Generate the illustrations for chapters ' + data.chapters.join(', ') + ' first.';
+                    break;
+                case 'failed':
+                    status.textContent = 'Video generation failed. See the server log and try again.';
+                    break;
+                case 'busy':
+                    status.textContent = 'Another story is being rendered. Try again later.';
+                    break;
+                case 'no-outline':
+                    status.textContent = 'Generate the outline first.';
+                    break;
+                default:
+                    status.textContent = data.missingAudio
+                        ? 'Missing chapter audio will be generated before rendering.'
+                        : 'Generate a video from the existing chapter audio and illustrations.';
+            }
+        }
+
+        async function poll() {
+            clearTimeout(pollTimer);
+            const revision = ++pollRevision;
+            try {
+                const response = await fetch(endpoint, {cache: 'no-store'});
+                if (!response.ok) throw new Error('Status unavailable');
+                const data = await response.json();
+                if (revision === pollRevision) show(data);
+            } catch (error) {
+                if (revision !== pollRevision) return;
+                status.textContent = 'Could not load video status. Try again.';
+                button.disabled = false;
+            }
+        }
+
+        async function start(token) {
+            clearTimeout(pollTimer);
+            ++pollRevision;
+            button.disabled = true;
+            status.textContent = 'Starting video generation…';
+            try {
+                const response = await fetch(endpoint, {
+                    method: 'POST', credentials: 'omit', redirect: 'error',
+                    headers: {'X-Story-Action': 'generate-video', 'X-Story-Admin-Token': token}
+                });
+                storyAdminToken.update(response, token);
+                if (response.status === 401 || response.status === 403) {
+                    status.textContent = await response.text();
+                    button.disabled = false;
+                    return;
+                }
+                if (!response.ok && response.status !== 409) throw new Error('Video generation not accepted');
+                show(await response.json());
+            } catch (error) {
+                status.textContent = 'Could not start video generation. Try again.';
+                button.disabled = false;
+            }
+        }
+
+        button.addEventListener('click', () => openAdminDialog('Generate audiobook video', null, start));
+        document.addEventListener('chapter-images-updated', poll);
+        poll();
+    }
+`;
+
 const CHAPTER_IMAGE_SCRIPT = `
     function loadChapterImages(openAdminDialog) {
         const chapters = [...document.querySelectorAll('button[data-chapter-regenerate]')].map(button => {
@@ -1459,6 +1671,7 @@ const CHAPTER_IMAGE_SCRIPT = `
                 if (!response.ok) throw new Error('Chapter image status unavailable');
                 const {pending, versions} = await response.json();
                 const pendingChapters = new Set(pending);
+                let imagesUpdated = false;
                 await Promise.all(chapters.map(async chapter => {
                     const {index, image, button, status} = chapter;
                     const version = versions[index];
@@ -1474,9 +1687,11 @@ const CHAPTER_IMAGE_SCRIPT = `
                     }
                     image.src = replacement.src;
                     image.dataset.version = version;
+                    imagesUpdated = true;
                     image.closest('button').hidden = false;
                     button.textContent = 'Regenerate image';
                 }));
+                if (imagesUpdated) document.dispatchEvent(new Event('chapter-images-updated'));
                 if (batchStatus) batchStatus.textContent = pending.length ? 'Generating chapter images…' : '';
                 if (pending.length) {
                     if (!batchStatus && !pendingChapters.has(chapters[0].index) && !localStatus.textContent) {
@@ -1747,6 +1962,9 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' : '') +
         '</div>' +
+        (chapterSection ? '<div class="story-links small"><button id="generate-video" class="btn story-secondary btn-sm" type="button" disabled>Generate video (MP4)</button>' +
+            '<a id="download-video" class="story-link" hidden href="' + storyPath + '/' + safeSlug + '.mp4" download>Download video (MP4)</a></div>' +
+            '<p id="video-status" class="story-muted small mb-1" role="status"></p>' : '') +
         (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
         (storyIdea && outline?.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +
         '</details>' +
@@ -1887,8 +2105,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
                 openAdminDialog(regenerate.getAttribute('aria-label') || regenerate.textContent, draft, requestImage);
             });
             pollImage(displayedVersion);
-        });` + ARTWORK_ZOOM_SCRIPT + CHAPTER_IMAGE_SCRIPT +
-        'loadChapterImages(openAdminDialog);' +
+        });` + ARTWORK_ZOOM_SCRIPT + CHAPTER_IMAGE_SCRIPT + VIDEO_GENERATION_SCRIPT +
+        'loadChapterImages(openAdminDialog);setupVideoGeneration(slug, openAdminDialog);' +
         '})();' +
         '</script>' +
         '</body></html>';
@@ -2254,6 +2472,8 @@ module.exports = {
     servePlaylist,
     serveZip,
     serveEpub,
+    serveVideoGeneration,
+    serveStoryVideo,
     serveCoverImage,
     serveCoverGeneration,
     serveCharacterSheet,
