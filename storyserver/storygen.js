@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
-const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {VIDEO_FORMAT_VERSION, checkVideoEncoder, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -103,7 +104,9 @@ function pathForStory(baseDir, slug) {
         zipFile: path.join(audioDir, slug + '.zip'),
         playlistFile: path.join(audioDir, slug + '.m3u'),
         epubFile: path.join(storyDir, slug + '.epub'),
-        epubArtworkCache: path.join(storyDir, '.epub-artwork.json')
+        epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
+        videoFile: path.join(storyDir, slug + '.mp4'),
+        videoCache: path.join(storyDir, '.video-sources.json')
     };
 }
 
@@ -1180,6 +1183,114 @@ async function serveChapterImageGeneration(slug, serverConfig, method, chapterIn
     return buildPendingImage();
 }
 
+// Serialize video rendering across stories; requests for the same story
+// share its in-flight job, just like audio/ZIP generation.
+let videoQueue = Promise.resolve();
+
+async function collectVideoSources(paths, outline) {
+    const chapters = await Promise.all(outline.chapters.map(async (_, i) => {
+        const image = paths.chapterImage(i + 1);
+        const audio = paths.audioFile(i + 1);
+        const [imageVersion, audioVersion] = await Promise.all([getImageVersion(image), getImageVersion(audio)]);
+        return {image, audio, imageVersion, audioVersion};
+    }));
+    return {
+        chapters,
+        missingImages: chapters.flatMap((chapter, i) => chapter.imageVersion ? [] : [i + 1]),
+        missingAudio: chapters.flatMap((chapter, i) => chapter.audioVersion ? [] : [i + 1]),
+        signature: JSON.stringify({format: VIDEO_FORMAT_VERSION, outline: await getImageVersion(paths.outline),
+            sources: chapters.map(({imageVersion, audioVersion}) => [imageVersion, audioVersion])})
+    };
+}
+
+async function videoIsCurrent(paths, sources) {
+    if (sources.missingImages.length || sources.missingAudio.length || !await fileExists(paths.videoFile)) return false;
+    const previous = await fs.promises.readFile(paths.videoCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    return previous === sources.signature;
+}
+
+function requireVideoImages(sources) {
+    if (sources.missingImages.length) {
+        const error = new Error('Generate the illustrations for chapters ' + sources.missingImages.join(', ') + ' first.');
+        error.code = 'VIDEO_IMAGES_MISSING';
+        throw error;
+    }
+}
+
+function ensureStoryVideo(slug, paths, config) {
+    return generateOnce('video:' + paths.base, () => {
+        const job = videoQueue.then(async () => {
+            // Recheck after waiting for any other render. Reuse an up-to-date cache.
+            const outline = await loadOutline(paths);
+            if (!outline?.chapters?.length) throw new Error('Story outline is missing');
+            const initial = await collectVideoSources(paths, outline);
+            requireVideoImages(initial);
+            if (await videoIsCurrent(paths, initial)) return;
+            logInfo('Preparing video for story ' + slug);
+            await checkVideoEncoder(paths.base);
+            for (let i = 1; i <= outline.chapters.length; i++) {
+                await ensureAudio(i, slug, paths, outline, config);
+                logInfo('Video audio ready for chapter ' + i + '/' + outline.chapters.length + ' of ' + slug);
+            }
+            const sources = await collectVideoSources(paths, outline);
+            requireVideoImages(sources);
+            if (sources.missingAudio.length) throw new Error('Chapter audio unavailable');
+            await publishVideo(paths.videoFile, sources.chapters, {
+                title: outline.title || config.title || slug,
+                onProgress(completed, total) {
+                    logInfo(completed === total ? 'Combining chapter videos for ' + slug :
+                        'Rendering video chapter ' + (completed + 1) + '/' + total + ' of ' + slug);
+                },
+                async beforePublish() {
+                    const current = await collectVideoSources(paths, outline);
+                    if (current.signature !== sources.signature) throw new Error('Chapter media changed during video rendering; retry');
+                }
+            });
+            await writeFileAtomic(paths.videoCache, sources.signature, 'utf8');
+            logInfo('Finished video for story ' + slug);
+        });
+        // A failure must not block other stories from rendering.
+        videoQueue = job.catch(() => {});
+        return job;
+    });
+}
+
+async function serveStoryVideo(slug, serverConfig, method, range, response) {
+    const baseDir = serverConfig.storiesDir || STORIES_DIR;
+    const paths = pathForStory(baseDir, slug);
+    const raw = await loadStoryConfig(paths);
+    if (!raw) return buildMissing();
+    const outline = await loadOutline(paths);
+    if (!outline?.chapters?.length) return buildMissing();
+    const headers = {'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+        'Content-Disposition': 'inline; filename="' + slug + '.mp4"'};
+    try {
+        const sources = await collectVideoSources(paths, outline);
+        requireVideoImages(sources);
+        if (!await videoIsCurrent(paths, sources)) {
+            // HEAD must not trigger paid generation or claim a length for an outdated file.
+            if (method === 'HEAD') return {statusCode: 200, headers};
+            const config = normalizeStoryConfig(raw, serverConfig);
+            config.slug = slug;
+            config.storiesDir = baseDir;
+            await ensureStoryVideo(slug, paths, config);
+        }
+        if (response && (response.destroyed || response.writableEnded)) return;
+        const result = await mediaResponse(paths.videoFile, method, range, 'video/mp4');
+        result.headers['Content-Disposition'] = headers['Content-Disposition'];
+        result.headers['Cache-Control'] = headers['Cache-Control'];
+        return result;
+    } catch (error) {
+        if (error.code === 'VIDEO_IMAGES_MISSING') return {statusCode: 409,
+            headers: {'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store'},
+            body: method === 'HEAD' ? undefined : error.message};
+        throw error;
+    }
+}
+
 async function serveZip(slug, serverConfig) {
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
     const paths = pathForStory(baseDir, slug);
@@ -1745,7 +1856,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         (hasOutline ?
             '<a class="story-link" href="' + storyPath + '/feed.rss">RSS feed</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
-            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' : '') +
+            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' +
+            (chapterSection ? '<a class="story-link" href="' + storyPath + '/' + safeSlug + '.mp4" target="_blank" rel="noopener">Play video (MP4)</a>' : '') : '') +
         '</div>' +
         (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
         (storyIdea && outline?.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +
@@ -2254,6 +2366,7 @@ module.exports = {
     servePlaylist,
     serveZip,
     serveEpub,
+    serveStoryVideo,
     serveCoverImage,
     serveCoverGeneration,
     serveCharacterSheet,

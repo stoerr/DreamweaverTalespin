@@ -4,7 +4,7 @@ DreamweaverTalespin story server
 Requirements
 ------------
 - Node.js 22 or newer (no npm install needed). Check: node --version
-- Install ffmpeg for MP3 generation and image processing, and zip for archives and EPUBs. Both must be on PATH. The image model renders character sheet captions if ffmpeg cannot render them with drawtext and a default font.
+- Install ffmpeg (with libmp3lame, libx264 and AAC encoders) for MP3/MP4 generation and image processing, and zip for archives and EPUBs. Both must be on PATH. The image model renders character sheet captions if ffmpeg cannot render them with drawtext and a default font.
 - An OpenAI API key (OPENAI_API_KEY) to generate outlines, chapters and audio.
   Without it the server still starts, but any request that needs generation
   fails with "Missing OPENAI_API_KEY environment variable" (see the log).
@@ -32,7 +32,7 @@ Setup
    - importToken optional read-only key for loading stories into the browser
                  app across origins.
    - chatModel, ttsModel, imageModel, voice, temperature: OpenAI settings; defaults are fine.
-     Narration uses gpt-realtime-2.1-mini / marin by default and is encoded as 80 kbit/s mono MP3.
+     Narration uses gpt-realtime-2.1-mini / marin by default and is encoded as variable-bitrate mono MP3 (LAME quality 4).
      Existing Speech API model names automatically use Realtime mini; unsupported legacy voices use marin.
    - imageQuality and imageSize control newly generated artwork. Defaults are low and 1280x720 (width x height).
    - storiesDir  where stories are stored (default ./stories).
@@ -70,3 +70,10 @@ Alternatively:
   url/baseUrl) and the adminToken configured on the server.
 - Fails with a non-zero exit code if the server rejects the import
   (e.g. 400 Unsupported version, 401 Unauthorized, 409 story exists).
+
+Audiobook video export
+----------------------
+On a story page, open Story tools and choose Play video (MP4).
+Prepare all chapter illustrations first; missing chapter audio is synthesized as needed.
+The new tab waits for the server to render a 1280x720 H.264/AAC MP4, using each image during its chapter.
+When rendering finishes, the browser plays the MP4; use the browser's save or download controls if needed. If the request times out, retry the same link; the render continues. One current MP4 is cached per story.

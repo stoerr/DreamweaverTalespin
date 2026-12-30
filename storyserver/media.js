@@ -14,9 +14,9 @@ function playlist(outline, prefix = '') {
     return lines.join('\n') + '\n';
 }
 
-async function audioResponse(file, method, range) {
+async function mediaResponse(file, method, range, contentType) {
     const {size} = await fs.promises.stat(file);
-    const headers = {'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Length': size};
+    const headers = {'Content-Type': contentType, 'Accept-Ranges': 'bytes', 'Content-Length': size};
     if (method === 'HEAD') return {statusCode: 200, headers};
     // Ignore unsupported units and multipart requests, returning the full file.
     const match = range && /^bytes=(\d*)-(\d*)$/i.exec(range);
@@ -31,8 +31,12 @@ async function audioResponse(file, method, range) {
     return {statusCode: 206, headers, bodyStream: fs.createReadStream(file, {start, end})};
 }
 
-async function runTool(command, args, cwd) {
-    await execFile(command, args, {cwd, timeout: 300000, killSignal: 'SIGKILL'});
+function audioResponse(file, method, range) {
+    return mediaResponse(file, method, range, 'audio/mpeg');
+}
+
+async function runTool(command, args, cwd, timeout = 300000) {
+    await execFile(command, args, {cwd, timeout, killSignal: 'SIGKILL'});
 }
 
 let captionSupport;
@@ -83,7 +87,7 @@ async function publishMp3(file, parts, index, config, cover) {
         await fs.promises.writeFile(path.join(dir, 'source.pcm'), Buffer.concat(parts));
         const args = ['-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'source.pcm'];
         if (cover) args.push('-i', cover);
-        args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '80k', '-id3v2_version', '3');
+        args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', '4', '-id3v2_version', '3');
         if (cover) args.push('-map', '1:v:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic',
             '-metadata:s:v:0', 'comment=Cover (front)');
         args.push('-metadata', 'track=' + index, '-metadata',
@@ -97,4 +101,4 @@ async function publishMp3(file, parts, index, config, cover) {
     }
 }
 
-module.exports = {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3};
+module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3};
