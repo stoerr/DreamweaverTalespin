@@ -118,7 +118,7 @@ async function callChatCompletions(messages, opts) {
     return message.content;
 }
 
-// Match the SPA: one independent response per paragraph (or long paragraph fragment).
+// Match the SPA: independent 500–1000 character narration segments.
 // Return only validated raw PCM; it will be MP3-encoded once for the whole chapter.
 async function textToSpeech(text, opts = {}) {
     const key = getApiKey();
@@ -145,13 +145,15 @@ async function textToSpeech(text, opts = {}) {
                     parts.push(Buffer.concat(buffers));
                     break;
                 } catch (error) {
-                    // Discard any partial/repeated response; keep successfully completed paragraphs.
+                    // Discard any partial/repeated response; keep successfully completed segments.
                     controller.abort();
                     connection?.close();
                     connection = null;
                     if (attempt >= 2) {
                         throw new Error(('Realtime speech failed: ' + (error?.message || String(error))).split(key).join('[redacted]'));
                     }
+                    console.warn('Realtime narration retry ' + (attempt + 1) + '/2: ' +
+                        (error?.message || String(error)).split(key).join('[redacted]'));
                     await delay((attempt + 1) * 1000);
                 } finally {
                     clearTimeout(deadline);
