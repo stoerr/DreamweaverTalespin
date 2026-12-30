@@ -153,7 +153,7 @@ Responses:
 • GET /stories/{slug}/audio/{slug}.zip
 
 Responses:
-• 200 OK + application/zip: zip containing a relative playlist, 000.mp3 (Introduction) first, and all chapter MP3 files (001.mp3, 002.mp3, …). Legacy ZIPs are rebuilt to include the intro. Source signatures refresh archives when narration, tags, or artwork updates change the included MP3s; internal cache manifests are excluded.
+• 200 OK + application/zip: zip containing a relative playlist, 000.mp3 (Introduction) first, and all chapter MP3 files (001.mp3, 002.mp3, …), plus the available book cover as cover.jpg at the archive root. Legacy ZIPs are rebuilt to include the intro and cover. Source signatures refresh archives when narration, tags, or artwork updates change the included MP3s, or when the standalone cover is replaced or removed; internal cache manifests are excluded. Inputs are snapshotted in a temporary directory, with no permanent duplicate cover in audio/.
 • 404 Not Found if {slug} or config.json missing.
 
 2.8 Cover image

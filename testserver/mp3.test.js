@@ -57,7 +57,7 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-audio-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const openai = require('../storyserver/openai');
-    const encodes = [], retags = [], archives = [], speech = [];
+    const encodes = [], retags = [], archives = [], archiveCovers = [], speech = [];
     t.mock.method(openai, 'textToSpeech', async text => { speech.push(text); return [Buffer.alloc(24)]; });
     t.mock.method(openai, 'generateImage', async () => { throw new Error('No image generation in this test'); });
     t.mock.method(media, 'publishMp3', async (file, parts, index, config, cover, illustration) => {
@@ -68,11 +68,12 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
         retags.push({index, cover, illustration});
         await fs.writeFile(file, 'retagged-' + index + '-' + retags.length);
     });
-    t.mock.method(media, 'runTool', async (tool, args) => {
+    t.mock.method(media, 'runTool', async (tool, args, cwd) => {
         if (args.includes('-version') || args.includes('-v')) return;
         assert.equal(tool, 'zip');
         assert.equal(args[0], '-q');
         archives.push(args.slice(3));
+        archiveCovers.push(args.includes('cover.jpg') ? await fs.readFile(path.join(cwd, 'cover.jpg'), 'utf8') : null);
         await fs.writeFile(args[2], 'archive-' + archives.length);
     });
     // Capture mocked dependencies before loading the request handler.
@@ -116,7 +117,11 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     // An old archive must be rebuilt to include the new introduction.
     await fs.writeFile(path.join(audioDir, slug + '.zip'), 'legacy archive');
     assert.equal(await consume(await serveZip(slug, config)), 'archive-1');
-    assert.deepEqual(archives[0], ['000.mp3', '001.mp3', slug + '.m3u']);
+    assert.deepEqual(archives[0], ['000.mp3', '001.mp3', slug + '.m3u', 'cover.jpg']);
+    assert.equal(archiveCovers[0], 'book cover');
+    assert.ok(!(await fs.readdir(audioDir, {withFileTypes: true}))
+        .some(entry => entry.isDirectory() && entry.name.startsWith('.zip-')));
+    await assert.rejects(fs.stat(path.join(audioDir, 'cover.jpg')), {code: 'ENOENT'});
     assert.equal(encodes.length, 1);
     assert.equal(encodes[0].index, 0);
     assert.deepEqual(encodes[0].parts, [pcm]);
@@ -143,6 +148,17 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     assert.equal(await consume(await serveZip(slug, config)), 'archive-2');
     assert.equal(retags.length, 2);
     assert.equal(encodes.length, 1);
+    // Cover replacements and removals invalidate the archive as well.
+    await fs.writeFile(cover, 'replacement book cover');
+    assert.equal(await consume(await serveZip(slug, config)), 'archive-3');
+    assert.equal(archiveCovers[2], 'replacement book cover');
+    await fs.rm(cover);
+    assert.equal(await consume(await serveZip(slug, config)), 'archive-4');
+    assert.equal(archiveCovers[3], null);
+    assert.deepEqual(archives[3], ['000.mp3', '001.mp3', slug + '.m3u']);
+    assert.equal(encodes.length, 1);
+    assert.deepEqual(speech, []);
+    await fs.writeFile(cover, 'book cover');
     // Metadata changes regenerate only the introduction using the new shared narration.
     outline.description = 'Updated short description.';
     await fs.writeFile(path.join(dir, 'outline.json'), JSON.stringify(outline));

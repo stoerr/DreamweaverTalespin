@@ -87,5 +87,7 @@ The video introduction (title, subtitle and short description) is also available
 /stories/<slug>/audio/000.mp3, with track number 0 and book-cover artwork. It reuses
 the video narration cache. The playlist, RSS and Download all audio ZIP include
 000.mp3 before chapters 001.mp3, 002.mp3, and so on. Both the HTTP and ZIP M3U
-playlists use relative filenames in the same directory. Old ZIPs rebuild automatically;
+playlists use relative filenames in the same directory. The ZIP also includes the
+available book cover as cover.jpg at its root. Old ZIPs rebuild automatically,
+including when the separate cover is replaced or removed;
 updated pictures are embedded without generating or re-encoding chapter speech.

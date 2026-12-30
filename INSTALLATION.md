@@ -151,13 +151,13 @@ Set `baseUrl` to the address reachable by your player. The fallback is http://lo
 The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` uses relative filenames: `000.mp3`
 (the video introduction), followed by `001.mp3`, `002.mp3`, and so on. They refer to files
 in the same audio directory as the playlist. The ZIP includes the same relative playlist
-and all MP3s. The RSS feed uses full URLs built from `baseUrl`.
+and all MP3s, plus the available book cover as `cover.jpg` at the archive root. The RSS feed uses full URLs built from `baseUrl`.
 
 MP3s contain ID3v2.3 title, album, artist and track tags. Available book covers and chapter
 illustrations are embedded directly as front-cover and illustration pictures; players may display
 only one picture. Cached MP3 artwork is refreshed without regenerating or re-encoding narration.
 Missing illustrations are not generated solely for tagging. Track 000 reuses the cached video intro
-and embeds the book cover. Old audio ZIPs are rebuilt automatically to include the intro and updated tags.
+and embeds the book cover. Old audio ZIPs are rebuilt automatically to include the intro, updated tags and cover.jpg; replacing or removing the cover refreshes the archive too.
 The old chapters/*.mp3 URLs are retired.
 
 Existing chapter Markdown is normalized on read. Cached narration is reused; MP3 artwork tags and ZIPs refresh when their sources change. Cached EPUBs are reused.

@@ -664,8 +664,9 @@ async function ensureZip(slug, paths, outline, storyConfig) {
             names.push(path.basename(paths.audioFile(i)));
         }
         const audioNames = [...names];
-        const signature = async () => JSON.stringify({format: 1,
+        const signature = async () => JSON.stringify({format: 2,
             outline: await getImageVersion(paths.outline),
+            cover: await getImageVersion(paths.cover),
             audio: await Promise.all(audioNames.map(name => getImageVersion(path.join(paths.audioDir, name))))});
         const current = await signature();
         const previous = await fs.promises.readFile(paths.zipCache, 'utf8').catch(error => {
@@ -675,17 +676,30 @@ async function ensureZip(slug, paths, outline, storyConfig) {
         if (previous === current && await fileExists(paths.zipFile)) return paths.zipFile;
         await writeFileAtomic(paths.playlistFile, playlist(outline), 'utf8');
         names.push(path.basename(paths.playlistFile));
-        const tmp = paths.zipFile + '.tmp.zip';
+        const sources = names.map(name => ({name, file: path.join(paths.audioDir, name)}));
+        if (JSON.parse(current).cover) {
+            names.push('cover.jpg');
+            sources.push({name: 'cover.jpg', file: paths.cover});
+        }
+        const dir = await fs.promises.mkdtemp(path.join(paths.audioDir, '.zip-'));
+        const tmp = path.join(dir, slug + '.zip');
         try {
-            await fs.promises.rm(tmp, {force: true});
-            await runTool('zip', ['-q', '-0', tmp, ...names], paths.audioDir);
-            // The archive must describe the same audio versions it was built from.
-            if (await signature() !== current) throw new Error('Audio changed during archive generation; retry');
+            // Snapshot inputs so the ZIP has a flat layout without duplicating
+            // cover.jpg permanently in audio/ or racing an MP3 tag refresh.
+            for (const source of sources) {
+                const target = path.join(dir, source.name);
+                await fs.promises.link(source.file, target).catch(error => {
+                    if (!['EXDEV', 'EPERM', 'EOPNOTSUPP'].includes(error.code)) throw error;
+                    return fs.promises.copyFile(source.file, target);
+                });
+            }
+            await runTool('zip', ['-q', '-0', tmp, ...names], dir);
+            if (await signature() !== current) throw new Error('Audio or cover changed during archive generation; retry');
             await fs.promises.rename(tmp, paths.zipFile);
             await writeFileAtomic(paths.zipCache, current, 'utf8');
             return paths.zipFile;
         } finally {
-            await fs.promises.rm(tmp, {force: true});
+            await fs.promises.rm(dir, {recursive: true, force: true});
         }
     });
 }
