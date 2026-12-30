@@ -8,6 +8,7 @@ const {Writable} = require('node:stream');
 const {finished} = require('node:stream/promises');
 const {handleRequest} = require('../storyserver/mapper');
 const {playlist} = require('../storyserver/media');
+const {VIDEO_FORMAT_VERSION, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
 const {importStoryFromExport} = require('../storyserver/storygen');
 const normalize = require('../docs/chapter-body');
 
@@ -75,4 +76,69 @@ test('atomic imports, normalized Markdown and canonical media links', async t =>
     assert.equal((await get('audio/001.mp3', 'GET', 'bytes=4-')).body, 'ef');
     assert.equal((await get('audio/001.mp3', 'GET', 'bytes=6-')).status, 416);
     assert.equal((await get('audio/001.mp3')).body, 'abcdef');
+});
+
+test('video downloads are lazy, cache-aware and support byte ranges without admin authorization', async t => {
+    const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-video-'));
+    t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
+    const config = {storiesDir, baseUrl: 'https://books.example/'};
+    const payload = {version: 1, storyState: {outline: [{title, description, chapterText}]}};
+    assert.equal((await importStoryFromExport('video-story', payload, config)).statusCode, 201);
+    const dir = path.join(storiesDir, 'video-story');
+    const req = (suffix, ...args) => request(config, '/stories/video-story/' + suffix, ...args);
+    assert.equal((await req('video-generation')).status, 404);
+    const missing = await req('video-story.mp4');
+    assert.equal(missing.status, 409);
+    assert.match(missing.body, /illustrations for chapters 1 first/);
+    const image = path.join(dir, 'chapters', '001.jpg');
+    const audio = path.join(dir, 'audio', '001.mp3');
+    await fs.writeFile(image, 'fixture-image');
+    const ungenerated = await req('video-story.mp4', 'HEAD');
+    assert.equal(ungenerated.status, 200);
+    assert.equal(ungenerated.headers['Content-Type'], 'video/mp4');
+    assert.equal(ungenerated.headers['Content-Length'], undefined);
+    assert.equal(ungenerated.body, '');
+    await assert.rejects(fs.stat(audio), {code: 'ENOENT'});
+    await fs.mkdir(path.dirname(audio));
+    await fs.writeFile(audio, 'fixture-audio');
+    const version = async file => {
+        const {ino, mtimeNs, size} = await fs.stat(file, {bigint: true});
+        return ino + '-' + mtimeNs + '-' + size;
+    };
+    await fs.writeFile(path.join(dir, 'video-story.mp4'), 'abcdef');
+    await fs.writeFile(path.join(dir, '.video-sources.json'), JSON.stringify({
+        format: VIDEO_FORMAT_VERSION,
+        outline: await version(path.join(dir, 'outline.json')),
+        sources: [[await version(image), await version(audio)]]
+    }));
+    const head = await req('video-story.mp4', 'HEAD');
+    assert.equal(head.status, 200);
+    assert.equal(head.body, '');
+    assert.equal(head.headers['Content-Type'], 'video/mp4');
+    assert.equal(head.headers['Content-Disposition'], 'inline; filename="video-story.mp4"');
+    assert.equal(head.headers['Content-Length'], 6);
+    const full = await req('video-story.mp4');
+    assert.equal(full.status, 200);
+    assert.equal(full.body, 'abcdef');
+    const part = await req('video-story.mp4', 'GET', 'bytes=1-3');
+    assert.equal(part.status, 206);
+    assert.equal(part.body, 'bcd');
+    await fs.writeFile(image, 'replacement-illustration');
+    const stale = await req('video-story.mp4', 'HEAD');
+    assert.equal(stale.status, 200);
+    assert.equal(stale.headers['Content-Length'], undefined);
+    assert.equal(stale.body, '');
+});
+
+test('video encoder uses chapter image instead of attached MP3 cover and concatenates without re-encoding', () => {
+    const args = chapterVideoArgs('chapter.jpg', 'chapter.mp3', 'chapter.mp4');
+    assert.deepEqual(args.flatMap((arg, i) => arg === '-map' ? [args[i + 1]] : []), ['0:v:0', '1:a:0']);
+    assert.match(args[args.indexOf('-vf') + 1], /scale=1280:720:force_original_aspect_ratio=decrease/);
+    assert.match(args[args.indexOf('-vf') + 1], /pad=1280:720/);
+    assert.ok(args.includes('-shortest'));
+    assert.equal(args[args.indexOf('-c:v') + 1], 'libx264');
+    assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
+    const concat = concatVideoArgs('whole.mp4', 'Story');
+    assert.equal(concat[concat.indexOf('-c') + 1], 'copy');
+    assert.ok(concat.includes('+faststart'));
 });
