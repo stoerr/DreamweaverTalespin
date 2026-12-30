@@ -8,7 +8,8 @@ const {Writable} = require('node:stream');
 const {finished} = require('node:stream/promises');
 const {handleRequest} = require('../storyserver/mapper');
 const {playlist} = require('../storyserver/media');
-const {VIDEO_FORMAT_VERSION, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
+const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardLayout, titleCardArgs,
+    chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
 const {importStoryFromExport} = require('../storyserver/storygen');
 const normalize = require('../docs/chapter-body');
 
@@ -82,7 +83,8 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-video-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const config = {storiesDir, baseUrl: 'https://books.example/'};
-    const payload = {version: 1, storyState: {outline: [{title, description, chapterText}]}};
+    const payload = {version: 1, storyState: {storyTitle: 'The Book', storySubtitle: 'A Mystery',
+        storyDescription: 'A short description.', outline: [{title, description, chapterText}]}};
     assert.equal((await importStoryFromExport('video-story', payload, config)).statusCode, 201);
     const dir = path.join(storiesDir, 'video-story');
     const req = (suffix, ...args) => request(config, '/stories/video-story/' + suffix, ...args);
@@ -101,6 +103,10 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     await assert.rejects(fs.stat(audio), {code: 'ENOENT'});
     await fs.mkdir(path.dirname(audio));
     await fs.writeFile(audio, 'fixture-audio');
+    const cover = path.join(dir, 'cover.jpg');
+    await fs.writeFile(cover, 'fixture-cover');
+    const outline = JSON.parse(await fs.readFile(path.join(dir, 'outline.json'), 'utf8'));
+    const storyConfig = JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8'));
     const version = async file => {
         const {ino, mtimeNs, size} = await fs.stat(file, {bigint: true});
         return ino + '-' + mtimeNs + '-' + size;
@@ -109,6 +115,8 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     await fs.writeFile(path.join(dir, '.video-sources.json'), JSON.stringify({
         format: VIDEO_FORMAT_VERSION,
         outline: await version(path.join(dir, 'outline.json')),
+        cover: await version(cover),
+        intro: introNarrationKey(bookIntro(outline, storyConfig, 'video-story'), storyConfig),
         sources: [[await version(image), await version(audio)]]
     }));
     const head = await req('video-story.mp4', 'HEAD');
@@ -123,6 +131,15 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     const part = await req('video-story.mp4', 'GET', 'bytes=1-3');
     assert.equal(part.status, 206);
     assert.equal(part.body, 'bcd');
+    await fs.writeFile(cover, 'replacement-cover');
+    const staleCover = await req('video-story.mp4', 'HEAD');
+    assert.equal(staleCover.status, 200);
+    assert.equal(staleCover.headers['Content-Length'], undefined);
+    // Restore the cache signature for the replacement cover, then test the chapter image.
+    const cache = path.join(dir, '.video-sources.json');
+    const signature = JSON.parse(await fs.readFile(cache, 'utf8'));
+    signature.cover = await version(cover);
+    await fs.writeFile(cache, JSON.stringify(signature));
     await fs.writeFile(image, 'replacement-illustration');
     const stale = await req('video-story.mp4', 'HEAD');
     assert.equal(stale.status, 200);
@@ -138,7 +155,33 @@ test('video encoder uses chapter image instead of attached MP3 cover and concate
     assert.ok(args.includes('-shortest'));
     assert.equal(args[args.indexOf('-c:v') + 1], 'libx264');
     assert.equal(args[args.indexOf('-c:a') + 1], 'aac');
+    assert.equal(args[args.indexOf('-af') + 1], 'adelay=2000:all=1');
+    const intro = chapterVideoArgs('title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true});
+    assert.ok(!intro.includes('-af'));
+    assert.equal(intro[intro.indexOf('-f') + 1], 's16le');
+    assert.equal(intro[intro.indexOf('-ar') + 1], '24000');
     const concat = concatVideoArgs('whole.mp4', 'Story');
     assert.equal(concat[concat.indexOf('-c') + 1], 'copy');
     assert.ok(concat.includes('+faststart'));
+});
+
+
+test('video introduction uses book metadata and safe title/subtitle text files', () => {
+    const config = {title: 'Fallback', ttsModel: 'gpt-realtime-2.1-mini', voice: 'marin'};
+    const intro = bookIntro({title: "A: 100% Story", subtitle: "The 'other' book", description: 'Short description.'}, config, 'slug');
+    assert.equal(intro.text, "A: 100% Story\n\nThe 'other' book\n\nShort description.");
+    assert.equal(bookIntro({}, config, 'slug').text, 'Fallback');
+    assert.notEqual(introNarrationKey(intro, config), introNarrationKey(intro, {...config, voice: 'cedar'}));
+    assert.notEqual(introNarrationKey(intro, config), introNarrationKey({...intro, text: intro.text + ' Changed.'}, config));
+    const layout = titleCardLayout(intro.title, intro.subtitle);
+    assert.equal(layout.titleText, intro.title);
+    assert.equal(layout.subtitleText, intro.subtitle);
+    const args = titleCardArgs('cover.jpg', 'title-card.jpg', layout);
+    const filter = args[args.indexOf('-vf') + 1];
+    assert.match(filter, /textfile=title\.txt:expansion=none/);
+    assert.match(filter, /textfile=subtitle\.txt:expansion=none/);
+    assert.ok(!filter.includes(intro.title));
+    assert.ok(!titleCardArgs('cover.jpg', 'title-card.jpg', titleCardLayout('Title', '')).join(' ').includes('subtitle.txt'));
+    const wrapped = titleCardLayout('A very long book title that should wrap over multiple lines', '');
+    assert.ok(wrapped.titleText.includes('\n'));
 });

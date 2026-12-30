@@ -3,7 +3,7 @@ const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
-const {VIDEO_FORMAT_VERSION, checkVideoEncoder, publishVideo} = require('./video');
+const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, checkVideoEncoder, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -106,7 +106,9 @@ function pathForStory(baseDir, slug) {
         epubFile: path.join(storyDir, slug + '.epub'),
         epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
         videoFile: path.join(storyDir, slug + '.mp4'),
-        videoCache: path.join(storyDir, '.video-sources.json')
+        videoCache: path.join(storyDir, '.video-sources.json'),
+        videoIntroAudio: path.join(storyDir, '.video-intro.pcm'),
+        videoIntroCache: path.join(storyDir, '.video-intro.json')
     };
 }
 
@@ -236,6 +238,7 @@ function normalizeStoryConfig(raw, serverConfig) {
     const config = raw || {};
     return {
         title: config.title,
+        subtitle: config.subtitle,
         description: typeof config.description === 'string' ? config.description : '',
         storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',
         ...BookOutline.readConcept(config),
@@ -1188,7 +1191,10 @@ async function serveChapterImageGeneration(slug, serverConfig, method, chapterIn
 // share its in-flight job, just like audio/ZIP generation.
 let videoQueue = Promise.resolve();
 
-async function collectVideoSources(paths, outline) {
+async function collectVideoSources(paths, outline, config, slug) {
+    const intro = bookIntro(outline, config, slug);
+    const introKey = introNarrationKey(intro, config);
+    const coverVersion = await getImageVersion(paths.cover);
     const chapters = await Promise.all(outline.chapters.map(async (_, i) => {
         const image = paths.chapterImage(i + 1);
         const audio = paths.audioFile(i + 1);
@@ -1197,15 +1203,19 @@ async function collectVideoSources(paths, outline) {
     }));
     return {
         chapters,
+        intro: {...intro, image: paths.cover, audio: paths.videoIntroAudio},
+        introKey,
+        coverVersion,
         missingImages: chapters.flatMap((chapter, i) => chapter.imageVersion ? [] : [i + 1]),
         missingAudio: chapters.flatMap((chapter, i) => chapter.audioVersion ? [] : [i + 1]),
         signature: JSON.stringify({format: VIDEO_FORMAT_VERSION, outline: await getImageVersion(paths.outline),
-            sources: chapters.map(({imageVersion, audioVersion}) => [imageVersion, audioVersion])})
+            cover: coverVersion, intro: introKey, sources: chapters.map(({imageVersion, audioVersion}) => [imageVersion, audioVersion])})
     };
 }
 
 async function videoIsCurrent(paths, sources) {
-    if (sources.missingImages.length || sources.missingAudio.length || !await fileExists(paths.videoFile)) return false;
+    if (!sources.coverVersion || sources.missingImages.length || sources.missingAudio.length ||
+        !await fileExists(paths.videoFile)) return false;
     const previous = await fs.promises.readFile(paths.videoCache, 'utf8').catch(error => {
         if (error.code === 'ENOENT') return null;
         throw error;
@@ -1221,33 +1231,59 @@ function requireVideoImages(sources) {
     }
 }
 
+async function ensureVideoIntro(slug, paths, config, sources) {
+    const previous = await fs.promises.readFile(paths.videoIntroCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    const version = await getImageVersion(paths.videoIntroAudio);
+    if (version && previous === JSON.stringify({key: sources.introKey, version})) return;
+    logInfo('Generating video introduction for ' + slug);
+    const buffers = await textToSpeech(sources.intro.text, {model: config.ttsModel, voice: config.voice,
+        instructions: config.ttsInstructions, label: slug + ' video introduction'});
+    await writeFileAtomic(paths.videoIntroAudio, Buffer.concat(buffers));
+    await writeFileAtomic(paths.videoIntroCache, JSON.stringify({
+        key: sources.introKey, version: await getImageVersion(paths.videoIntroAudio)
+    }), 'utf8');
+}
+
 function ensureStoryVideo(slug, paths, config) {
     return generateOnce('video:' + paths.base, () => {
         const job = videoQueue.then(async () => {
             // Recheck after waiting for any other render. Reuse an up-to-date cache.
             const outline = await loadOutline(paths);
             if (!outline?.chapters?.length) throw new Error('Story outline is missing');
-            const initial = await collectVideoSources(paths, outline);
+            const initial = await collectVideoSources(paths, outline, config, slug);
             requireVideoImages(initial);
             if (await videoIsCurrent(paths, initial)) return;
             logInfo('Preparing video for story ' + slug);
             await checkVideoEncoder(paths.base);
+            if (!initial.coverVersion) await ensureCover(slug, paths, config, outline);
+            await ensureVideoIntro(slug, paths, config, initial);
             for (let i = 1; i <= outline.chapters.length; i++) {
                 await ensureAudio(i, slug, paths, outline, config);
                 logInfo('Video audio ready for chapter ' + i + '/' + outline.chapters.length + ' of ' + slug);
             }
-            const sources = await collectVideoSources(paths, outline);
+            const currentOutline = await loadOutline(paths);
+            if (JSON.stringify(currentOutline) !== JSON.stringify(outline))
+                throw new Error('Story outline changed during video preparation; retry');
+            const sources = await collectVideoSources(paths, currentOutline, config, slug);
             requireVideoImages(sources);
-            if (sources.missingAudio.length) throw new Error('Chapter audio unavailable');
+            if (sources.missingAudio.length || !sources.coverVersion) throw new Error('Video source media unavailable');
+            logInfo('Rendering video introduction for ' + slug);
             await publishVideo(paths.videoFile, sources.chapters, {
-                title: outline.title || config.title || slug,
+                title: sources.intro.title,
+                intro: sources.intro,
                 onProgress(completed, total) {
                     logInfo(completed === total ? 'Combining chapter videos for ' + slug :
                         'Rendering video chapter ' + (completed + 1) + '/' + total + ' of ' + slug);
                 },
                 async beforePublish() {
-                    const current = await collectVideoSources(paths, outline);
-                    if (current.signature !== sources.signature) throw new Error('Chapter media changed during video rendering; retry');
+                    const latestOutline = await loadOutline(paths);
+                    if (JSON.stringify(latestOutline) !== JSON.stringify(currentOutline))
+                        throw new Error('Story outline changed during video rendering; retry');
+                    const current = await collectVideoSources(paths, latestOutline, config, slug);
+                    if (current.signature !== sources.signature) throw new Error('Video source media changed during rendering; retry');
                 }
             });
             await writeFileAtomic(paths.videoCache, sources.signature, 'utf8');
@@ -1268,15 +1304,15 @@ async function serveStoryVideo(slug, serverConfig, method, range, response) {
     if (!outline?.chapters?.length) return buildMissing();
     const headers = {'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
         'Content-Disposition': 'inline; filename="' + slug + '.mp4"'};
+    const config = normalizeStoryConfig(raw, serverConfig);
+    config.slug = slug;
+    config.storiesDir = baseDir;
     try {
-        const sources = await collectVideoSources(paths, outline);
+        const sources = await collectVideoSources(paths, outline, config, slug);
         requireVideoImages(sources);
         if (!await videoIsCurrent(paths, sources)) {
             // HEAD must not trigger paid generation or claim a length for an outdated file.
             if (method === 'HEAD') return {statusCode: 200, headers};
-            const config = normalizeStoryConfig(raw, serverConfig);
-            config.slug = slug;
-            config.storiesDir = baseDir;
             await ensureStoryVideo(slug, paths, config);
         }
         if (response && (response.destroyed || response.writableEnded)) return;
