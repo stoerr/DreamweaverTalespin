@@ -37,7 +37,7 @@ test('failed Realtime segment is retried without retaining partial audio or repe
         assert.equal(key, 'test-key-not-sent');
         assert.equal(model, 'gpt-realtime-2.1-mini');
         assert.equal(voice, 'marin');
-        assert.match(prompt, /Read EXACTLY/);
+        assert.match(prompt, /Repeat exactly what the user says/);
         opened++;
         return {
             closed: false,
