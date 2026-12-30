@@ -7,7 +7,8 @@ const {createHash} = require('crypto');
 // Static chapter illustrations: encode at their default native HD resolution.
 // Longer keyframe intervals reduce repeated full-image frames. The small server
 // renders one chapter at a time, with a bounded encoder thread count.
-const VIDEO_FORMAT_VERSION = 2;
+// Rebuild older MP4s whose opening card may contain locally rendered text.
+const VIDEO_FORMAT_VERSION = 3;
 const CHAPTER_PAUSE_MS = 2000;
 const VIDEO_TIMEOUT = 60 * 60 * 1000;
 const FIT_FILTER = 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,' +
@@ -26,48 +27,6 @@ function bookIntro(outline, config, slug) {
 function introNarrationKey(intro, config) {
     return createHash('sha256').update(JSON.stringify([intro.text, config.ttsModel, config.voice,
         config.ttsInstructions || ''])).digest('hex');
-}
-
-// Text files avoid interpreting arbitrary titles as FFmpeg filter syntax.
-// Conservative width estimates plus wrapping preserve even unusually long titles.
-function titleLines(text, width) {
-    const lines = [];
-    let line = '';
-    for (const word of text.split(/\s+/u)) {
-        const chars = Array.from(word);
-        if (chars.length > width) {
-            if (line) lines.push(line);
-            line = '';
-            while (chars.length > width) lines.push(chars.splice(0, width).join(''));
-            line = chars.join('');
-        } else if (line && Array.from(line + ' ' + word).length > width) {
-            lines.push(line);
-            line = word;
-        } else {
-            line += (line ? ' ' : '') + word;
-        }
-    }
-    if (line) lines.push(line);
-    return lines;
-}
-
-function titleCardLayout(title, subtitle) {
-    const titleText = titleLines(title, 24);
-    const subtitleText = subtitle ? titleLines(subtitle, 41) : [];
-    const size = (lines, nominal, height) => Math.max(1, Math.floor(Math.min(nominal,
-        1160 / Math.max(1, ...lines.map(line => Array.from(line).length)),
-        height / Math.max(1, lines.length) * 0.9)));
-    const titleSize = size(titleText, 50, subtitleText.length ? 126 : 206);
-    const subtitleSize = size(subtitleText, 32, 75);
-    return {titleText: titleText.join('\n'), subtitleText: subtitleText.join('\n'), titleSize, subtitleSize};
-}
-
-function titleCardArgs(image, output, layout) {
-    const filters = [FIT_FILTER, 'drawbox=x=0:y=480:w=iw:h=240:color=black@0.80:t=fill',
-        `drawtext=textfile=title.txt:expansion=none:fontcolor=white:fontsize=${layout.titleSize}:x=(w-tw)/2:y=${layout.subtitleText ? '490+(126-th)/2' : '480+(240-th)/2'}`];
-    if (layout.subtitleText) filters.push(`drawtext=textfile=subtitle.txt:expansion=none:fontcolor=white:fontsize=${layout.subtitleSize}:x=(w-tw)/2:y=625+(75-th)/2`);
-    return ['-nostdin', '-loglevel', 'error', '-i', image, '-vf', filters.join(','),
-        '-frames:v', '1', '-q:v', '2', '-update', '1', output];
 }
 
 function chapterVideoArgs(image, audio, output, {intro = false} = {}) {
@@ -94,7 +53,7 @@ function concatVideoArgs(output, title) {
 }
 
 function videoEncoderArgs() {
-    // Only the required encoders, not the optional drawtext filter.
+    // Title text is supplied by OpenAI; only the media encoders are required.
     return [
         '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=16x16:r=24',
         '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '0.1',
@@ -117,7 +76,7 @@ function titleCardPrompt(intro) {
 }
 
 function titleCardCacheKey(intro, coverVersion, config) {
-    return createHash('sha256').update(JSON.stringify([titleCardPrompt(intro), coverVersion,
+    return createHash('sha256').update(JSON.stringify(['openai-title-card-v1', titleCardPrompt(intro), coverVersion,
         config.imageModel, config.imageQuality, '1280x720'])).digest('hex');
 }
 
@@ -127,20 +86,6 @@ async function snapshot(source, target) {
     } catch (error) {
         if (!['EXDEV', 'EPERM', 'EOPNOTSUPP'].includes(error.code)) throw error;
         await fs.copyFile(source, target);
-    }
-}
-
-async function renderTitleCard(file, cover, title, subtitle) {
-    const dir = await fs.mkdtemp(path.join(path.dirname(file), '.title-card-'));
-    try {
-        await snapshot(cover, path.join(dir, 'cover.jpg'));
-        const layout = titleCardLayout(title, subtitle);
-        await fs.writeFile(path.join(dir, 'title.txt'), layout.titleText, 'utf8');
-        await fs.writeFile(path.join(dir, 'subtitle.txt'), layout.subtitleText, 'utf8');
-        await runTool('ffmpeg', titleCardArgs('cover.jpg', 'title-card.jpg', layout), dir);
-        await fs.rename(path.join(dir, 'title-card.jpg'), file);
-    } finally {
-        await fs.rm(dir, {recursive: true, force: true});
     }
 }
 
@@ -157,7 +102,7 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
         // Render the title card once, then encode the intro with the same
         // stream parameters as the chapters for lossless MP4 concatenation.
         await snapshot(intro.audio, path.join(dir, 'intro.pcm'));
-        // Both local and OpenAI-rendered cards already contain the title.
+        // The OpenAI-edited card already contains the title and subtitle.
         await snapshot(intro.titleCard, path.join(dir, 'title-card.jpg'));
         await runTool('ffmpeg', chapterVideoArgs('title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}), dir, VIDEO_TIMEOUT);
         const entries = ["file 'intro.mp4'"];
@@ -181,6 +126,6 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
     }
 }
 
-module.exports = {VIDEO_FORMAT_VERSION, CHAPTER_PAUSE_MS, bookIntro, introNarrationKey, titleCardLayout,
-    titleCardArgs, titleCardPrompt, titleCardCacheKey, chapterVideoArgs, concatVideoArgs, videoEncoderArgs,
-    checkVideoEncoder, renderTitleCard, publishVideo};
+module.exports = {VIDEO_FORMAT_VERSION, CHAPTER_PAUSE_MS, bookIntro, introNarrationKey,
+    titleCardPrompt, titleCardCacheKey, chapterVideoArgs, concatVideoArgs, videoEncoderArgs,
+    checkVideoEncoder, publishVideo};
