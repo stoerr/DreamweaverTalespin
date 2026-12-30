@@ -5,10 +5,11 @@ const execFile = promisify(require('child_process').execFile);
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const filename = index => String(index).padStart(3, '0') + '.mp3';
 const MAX_PAUSE_SECONDS = 2;
-// Conservative peak threshold: approximately -50 dBFS for signed 16-bit PCM.
-// Only runs of continuously near-silent samples qualify, never louder breaths
-// or quiet speech that crosses the threshold.
-const SILENCE_PEAK = Math.floor(32768 * 10 ** (-50 / 20));
+// Samples are normalized to [-1, 1). A break has no deviation greater
+// than 0.05 from its centered 100 ms moving average for at least one
+// continuous second. Only runs longer than MAX_PAUSE_SECONDS are trimmed.
+const SILENCE_WINDOW_SAMPLES = Math.round(SAMPLE_RATE * 0.1);
+const SILENCE_DEVIATION = 0.05 * 32768;
 
 function playlist(outline, prefix = '') {
     const lines = ['#EXTM3U'];
@@ -91,8 +92,20 @@ function shortenSilences(pcm, onTrim = () => {}) {
     const pieces = [];
     let quietStart = -1;
     let keepFrom = 0;
+    // Maintain the centered moving average using a sliding sum. At the ends,
+    // use only existing samples, so artificial zero padding cannot hide a break.
+    const halfWindow = Math.floor(SILENCE_WINDOW_SAMPLES / 2);
+    let windowStart = 0, windowEnd = 0, sum = 0;
     for (let i = 0; i <= total; i++) {
-        const quiet = i < total && Math.abs(pcm.readInt16LE(2 * i)) <= SILENCE_PEAK;
+        let quiet = false;
+        if (i < total) {
+            const start = Math.max(0, i - halfWindow);
+            const end = Math.min(total, i + SILENCE_WINDOW_SAMPLES - halfWindow);
+            while (windowEnd < end) sum += pcm.readInt16LE(2 * windowEnd++);
+            while (windowStart < start) sum -= pcm.readInt16LE(2 * windowStart++);
+            const average = sum / (windowEnd - windowStart);
+            quiet = Math.abs(pcm.readInt16LE(2 * i) - average) <= SILENCE_DEVIATION;
+        }
         if (quiet) {
             if (quietStart < 0) quietStart = i;
             continue;

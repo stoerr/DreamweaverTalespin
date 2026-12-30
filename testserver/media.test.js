@@ -244,15 +244,16 @@ test('only the story list serves the current modified cover; missing or stale ti
 });
 
 
-function samples(seconds, amplitude) {
+function samples(seconds, amplitude, alternating = false) {
     const pcm = Buffer.alloc(Math.round(seconds * SAMPLE_RATE) * 2);
-    for (let i = 0; i < pcm.length; i += 2) pcm.writeInt16LE(amplitude, i);
+    for (let i = 0; i < pcm.length; i += 2)
+        pcm.writeInt16LE(alternating && i % 4 === 2 ? -amplitude : amplitude, i);
     return pcm;
 }
 
 test('PCM silence shortening caps pauses spanning segment boundaries, preserves speech and logs original offsets', () => {
-    const before = samples(0.25, 3000);
-    const after = samples(0.5, -3000);
+    const before = samples(0.25, 3000, true);
+    const after = samples(0.5, -3000, true);
     const left = Buffer.concat([before, samples(2, 0)]);
     const right = Buffer.concat([samples(3, -40), after]);
     const changes = [];
@@ -262,14 +263,14 @@ test('PCM silence shortening caps pauses spanning segment boundaries, preserves 
 });
 
 test('PCM silence shortening preserves pauses up to two seconds and other audible samples', () => {
-    const input = Buffer.concat([samples(2, 0), samples(3, 110), samples(1.5, 0), samples(0.1, -32768)]);
+    const input = Buffer.concat([samples(2, 0), samples(3, 1700, true), samples(1.5, 0), samples(0.1, -32767, true)]);
     const out = shortenSilences(input, () => assert.fail('Unexpected trim'));
     assert.equal(out, input);
     assert.throws(() => shortenSilences(Buffer.of(0)), /16-bit PCM/);
 });
 
 test('PCM silence shortening handles leading and trailing pauses with original timeline offsets', () => {
-    const speech = samples(0.5, -5000);
+    const speech = samples(0.5, -5000, true);
     const input = Buffer.concat([samples(3, 0), speech, samples(4, 0)]);
     const changes = [];
     const out = shortenSilences(input, event => changes.push(event));
@@ -278,4 +279,27 @@ test('PCM silence shortening handles leading and trailing pauses with original t
         {startSeconds: 0, originalSeconds: 3, removedSeconds: 1},
         {startSeconds: 3.5, originalSeconds: 4, removedSeconds: 2}
     ]);
+});
+
+
+test('moving-average silence detection shortens a 30-second DC-offset break that absolute volume misses', () => {
+    const input = samples(30, 6000);
+    // Ripple below 5% full scale around an offset above 5% full scale.
+    for (let i = 0; i < input.length; i += 2) input.writeInt16LE(6000 + (i % 4 ? -1200 : 1200), i);
+    const changes = [];
+    const output = shortenSilences(input, event => changes.push(event));
+    assert.deepEqual(output, Buffer.concat([input.subarray(0, 2 * SAMPLE_RATE), input.subarray(-2 * SAMPLE_RATE)]));
+    assert.deepEqual(changes, [{startSeconds: 0, originalSeconds: 30, removedSeconds: 28}]);
+});
+
+test('moving-average silence detection preserves a sample above the 0.05 deviation threshold', () => {
+    const input = samples(5, 0);
+    const offset = Math.floor(2.5 * SAMPLE_RATE) * 2;
+    input.writeInt16LE(1700, offset);
+    const changes = [];
+    const result = shortenSilences(input, event => changes.push(event));
+    // The single excursion separates the two breaks and is preserved.
+    assert.equal(result.length / 2, 4 * SAMPLE_RATE + 1);
+    assert.equal(result.readInt16LE(4 * SAMPLE_RATE), 1700);
+    assert.equal(changes.length, 2);
 });
