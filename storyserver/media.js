@@ -4,6 +4,11 @@ const {promisify} = require('util');
 const execFile = promisify(require('child_process').execFile);
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const filename = index => String(index).padStart(3, '0') + '.mp3';
+const MAX_PAUSE_SECONDS = 2;
+// Conservative peak threshold: approximately -50 dBFS for signed 16-bit PCM.
+// Only runs of continuously near-silent samples qualify, never louder breaths
+// or quiet speech that crosses the threshold.
+const SILENCE_PEAK = Math.floor(32768 * 10 ** (-50 / 20));
 
 function playlist(outline, prefix = '') {
     const lines = ['#EXTM3U'];
@@ -78,13 +83,51 @@ async function publishImage(file, image, {width, height, caption}) {
     }
 }
 
+function shortenSilences(pcm, onTrim = () => {}) {
+    if (pcm.length % 2 !== 0) throw new Error('Invalid 16-bit PCM sample length');
+    const total = pcm.length / 2;
+    const maxPause = SAMPLE_RATE * MAX_PAUSE_SECONDS;
+    const keepBefore = Math.floor(maxPause / 2);
+    const pieces = [];
+    let quietStart = -1;
+    let keepFrom = 0;
+    for (let i = 0; i <= total; i++) {
+        const quiet = i < total && Math.abs(pcm.readInt16LE(2 * i)) <= SILENCE_PEAK;
+        if (quiet) {
+            if (quietStart < 0) quietStart = i;
+            continue;
+        }
+        if (quietStart >= 0 && i - quietStart > maxPause) {
+            // Remove the middle of the quiet run; preserve the natural
+            // transitions at both boundaries. Offsets refer to original PCM.
+            const cutFrom = quietStart + keepBefore;
+            const cutTo = i - (maxPause - keepBefore);
+            pieces.push(pcm.subarray(2 * keepFrom, 2 * cutFrom));
+            keepFrom = cutTo;
+            onTrim({startSeconds: quietStart / SAMPLE_RATE, originalSeconds: (i - quietStart) / SAMPLE_RATE,
+                removedSeconds: (cutTo - cutFrom) / SAMPLE_RATE});
+        }
+        quietStart = -1;
+    }
+    if (!pieces.length) return pcm;
+    pieces.push(pcm.subarray(2 * keepFrom));
+    return Buffer.concat(pieces);
+}
+
 async function publishMp3(file, parts, index, config, cover) {
     const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-'));
     try {
         const tagged = path.join(dir, 'tagged.mp3');
         // Realtime supplies signed 16-bit little-endian mono PCM. Concatenate
         // samples before encoding so there is no MP3 padding between paragraphs.
-        await fs.promises.writeFile(path.join(dir, 'source.pcm'), Buffer.concat(parts));
+        // Scan the whole chapter so a pause spanning two independently
+        // synthesized segments is shortened just like any other long pause.
+        const pcm = shortenSilences(Buffer.concat(parts), ({startSeconds, originalSeconds, removedSeconds}) => {
+            console.info('Realtime narration pause [' + (config.slug || config.title || 'story') + ', chapter ' + index +
+                '] at ' + startSeconds.toFixed(3) + 's (original PCM): ' + originalSeconds.toFixed(3) + 's -> ' +
+                MAX_PAUSE_SECONDS.toFixed(3) + 's (removed ' + removedSeconds.toFixed(3) + 's)');
+        });
+        await fs.promises.writeFile(path.join(dir, 'source.pcm'), pcm);
         const args = ['-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'source.pcm'];
         if (cover) args.push('-i', cover);
         args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', '4', '-id3v2_version', '3');
@@ -101,4 +144,4 @@ async function publishMp3(file, parts, index, config, cover) {
     }
 }
 
-module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3};
+module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3, shortenSilences};

@@ -60,7 +60,9 @@ background.
   Log each newly observed normalized transcript difference immediately, with source and spoken excerpts (maximum 80
   characters each). At the end of chapter narration, including interruption/failure, log counts of generation
   attempts, completed responses, retries, differences, suspected repetition attempts, validation rejections and cancels.
-  Do not remove intentional repeated text.
+  Do not remove intentional repeated text. Before encoding server-generated chapter MP3s, shorten continuous near-silence
+  longer than two seconds (peak at or below -50 dBFS) to two seconds, including across segment boundaries.
+  Log the original offset, duration and amount removed; keep existing MP3s untouched.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

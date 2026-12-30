@@ -7,7 +7,8 @@ const path = require('node:path');
 const {Writable} = require('node:stream');
 const {finished} = require('node:stream/promises');
 const {handleRequest} = require('../storyserver/mapper');
-const {playlist} = require('../storyserver/media');
+const {playlist, shortenSilences} = require('../storyserver/media');
+const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardLayout, titleCardArgs,
     titleCardPrompt, titleCardCacheKey, videoEncoderArgs, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
 const {importStoryFromExport} = require('../storyserver/storygen');
@@ -240,4 +241,41 @@ test('only the story list serves the current modified cover; missing or stale ti
     await fs.writeFile(cover, 'new original cover');
     assert.equal((await req('list-cover.jpg')).body, 'new original cover');
     assert.equal((await req('cover.jpg')).body, 'new original cover');
+});
+
+
+function samples(seconds, amplitude) {
+    const pcm = Buffer.alloc(Math.round(seconds * SAMPLE_RATE) * 2);
+    for (let i = 0; i < pcm.length; i += 2) pcm.writeInt16LE(amplitude, i);
+    return pcm;
+}
+
+test('PCM silence shortening caps pauses spanning segment boundaries, preserves speech and logs original offsets', () => {
+    const before = samples(0.25, 3000);
+    const after = samples(0.5, -3000);
+    const left = Buffer.concat([before, samples(2, 0)]);
+    const right = Buffer.concat([samples(3, -40), after]);
+    const changes = [];
+    const shortened = shortenSilences(Buffer.concat([left, right]), event => changes.push(event));
+    assert.deepEqual(shortened, Buffer.concat([before, samples(1, 0), samples(1, -40), after]));
+    assert.deepEqual(changes, [{startSeconds: 0.25, originalSeconds: 5, removedSeconds: 3}]);
+});
+
+test('PCM silence shortening preserves pauses up to two seconds and other audible samples', () => {
+    const input = Buffer.concat([samples(2, 0), samples(3, 110), samples(1.5, 0), samples(0.1, -32768)]);
+    const out = shortenSilences(input, () => assert.fail('Unexpected trim'));
+    assert.equal(out, input);
+    assert.throws(() => shortenSilences(Buffer.of(0)), /16-bit PCM/);
+});
+
+test('PCM silence shortening handles leading and trailing pauses with original timeline offsets', () => {
+    const speech = samples(0.5, -5000);
+    const input = Buffer.concat([samples(3, 0), speech, samples(4, 0)]);
+    const changes = [];
+    const out = shortenSilences(input, event => changes.push(event));
+    assert.deepEqual(out, Buffer.concat([samples(2, 0), speech, samples(2, 0)]));
+    assert.deepEqual(changes, [
+        {startSeconds: 0, originalSeconds: 3, removedSeconds: 1},
+        {startSeconds: 3.5, originalSeconds: 4, removedSeconds: 2}
+    ]);
 });
