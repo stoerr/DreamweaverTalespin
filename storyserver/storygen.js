@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
-const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3, retagMp3} = require('./media');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
     checkVideoEncoder, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
@@ -102,7 +102,9 @@ function pathForStory(baseDir, slug) {
             const name = String(index).padStart(3, '0') + '.mp3';
             return path.join(audioDir, name);
         },
+        audioArtworkCache: index => path.join(audioDir, '.' + String(index).padStart(3, '0') + '-artwork.json'),
         zipFile: path.join(audioDir, slug + '.zip'),
+        zipCache: path.join(audioDir, '.zip-sources.json'),
         playlistFile: path.join(audioDir, slug + '.m3u'),
         epubFile: path.join(storyDir, slug + '.epub'),
         epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
@@ -241,6 +243,7 @@ function normalizeStoryConfig(raw, serverConfig) {
     const config = raw || {};
     return {
         title: config.title,
+        author: config.author || serverConfig.author || 'Dreamweaver Talespin',
         subtitle: config.subtitle,
         description: typeof config.description === 'string' ? config.description : '',
         storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',
@@ -397,20 +400,20 @@ function buildFeed(slug, outline, baseUrl, enclosureLengths) {
     const description = outline.description || outline.subtitle || outline.storyIdea || '';
     const base = (baseUrl || '').replace(/\/+$/, '');
     const feedLink = base + '/stories/' + slug + '/feed.rss';
-    const items = outline.chapters.map(function (chapter, i) {
-        const idx = i + 1;
+    const tracks = [{chaptertitle: 'Introduction', chaptershortdescription: description}, ...outline.chapters];
+    const items = tracks.map(function (chapter, idx) {
         const padded = String(idx).padStart(3, '0');
         const chTitle = chapter.chaptertitle || chapter.title || ('Chapter ' + idx);
         const desc = chapter.chaptershortdescription || chapter.chapterdetails || '';
-        const mdLink = base + '/stories/' + slug + '/chapters/' + idx + '.md';
+        const mdLink = base + '/stories/' + slug + (idx ? '/chapters/' + idx + '.md' : '/index.html');
         const audioLink = base + '/stories/' + slug + '/audio/' + padded + '.mp3';
-        const length = enclosureLengths && enclosureLengths[i] ? enclosureLengths[i] : 0;
+        const length = enclosureLengths && enclosureLengths[idx] ? enclosureLengths[idx] : 0;
         return [
             '  <item>',
             '    <title>' + xmlEscape(chTitle) + '</title>',
             '    <description>' + xmlEscape(desc) + '</description>',
             '    <link>' + xmlEscape(audioLink) + '</link>',
-            '    <guid isPermaLink="false">' + xmlEscape(slug + '-chapter-' + idx) + '</guid>',
+            '    <guid isPermaLink="false">' + xmlEscape(slug + (idx ? '-chapter-' + idx : '-introduction')) + '</guid>',
             '    <enclosure url="' + xmlEscape(audioLink) + '" length="' + String(length) + '" type="audio/mpeg" />',
             '    <comments>' + xmlEscape(mdLink) + '</comments>',
             '  </item>'
@@ -436,8 +439,8 @@ function buildFeed(slug, outline, baseUrl, enclosureLengths) {
 async function collectEnclosureLengths(outline, paths) {
     const lengths = [];
     if (!outline || !outline.chapters) return lengths;
-    for (var i = 0; i < outline.chapters.length; i++) {
-        const audioPath = paths.audioFile(i + 1);
+    for (var i = 0; i <= outline.chapters.length; i++) {
+        const audioPath = paths.audioFile(i);
         try {
             const stat = await fs.promises.stat(audioPath);
             lengths.push(stat.size);
@@ -503,22 +506,69 @@ async function ensureChaptersThrough(n, slug, paths, outline, storyConfig) {
     for (let i = 1; i <= n; i++) await ensureChapter(i, slug, paths, outline, storyConfig);
 }
 
+async function audioArtwork(paths, index) {
+    const coverVersion = await getImageVersion(paths.cover);
+    const illustrationVersion = index ? await getImageVersion(paths.chapterImage(index)) : null;
+    return {cover: coverVersion ? paths.cover : null,
+        illustration: illustrationVersion ? paths.chapterImage(index) : null,
+        versions: [coverVersion, illustrationVersion]};
+}
+
+async function readOptionalJson(file) {
+    return readJsonFile(file).catch(error => {
+        if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
+        throw error;
+    });
+}
+
 async function ensureAudio(index, slug, paths, outline, config) {
     const file = paths.audioFile(index);
-    return generateOnce('audio:' + slug + ':' + index, async () => {
-        if (await fileExists(file)) return;
+    return generateOnce('audio:' + paths.base + ':' + index, async () => {
         await ensureDir(paths.audioDir);
-        // Detect missing tooling before incurring generation charges.
-        await runTool('ffmpeg', ['-version'], paths.audioDir);
-        if (!await fileExists(paths.cover)) backgroundGenerateCover(slug, paths, config, outline);
-        if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
-        const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
-        logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-        const buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice,
-            instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
-        const cover = await fileExists(paths.cover) ? paths.cover : null;
-        await publishMp3(file, buffers, index, config, cover);
-        logInfo('Finished audio for chapter ' + index + ' of story ' + slug);
+        const previous = await readOptionalJson(paths.audioArtworkCache(index));
+        const existing = await getImageVersion(file);
+        const intro = index === 0 ? bookIntro(outline, config, slug) : null;
+        const metadata = {...config, title: outline.title || config.title || slug,
+            trackTitle: index === 0 ? (intro.title + ' - Introduction') :
+                (outline.chapters[index - 1].chaptertitle || outline.chapters[index - 1].title || 'Chapter ' + index)};
+        let narration = null;
+        if (index === 0) {
+            const introKey = introNarrationKey(intro, config);
+            await ensureVideoIntro(slug, paths, config, {intro, introKey});
+            narration = JSON.stringify({key: introKey, version: await getImageVersion(paths.videoIntroAudio)});
+        }
+        const encode = !existing || (index === 0 && previous?.narration !== narration);
+        let artwork = await audioArtwork(paths, index);
+        const cacheKey = () => JSON.stringify({format: 1, artwork: artwork.versions,
+            title: metadata.trackTitle, album: metadata.title, artist: metadata.author || ''});
+        if (!encode && previous?.key === cacheKey() && previous.version === existing) return;
+        // Legacy MP3s without available artwork can be served unchanged.
+        if (!encode && !previous && !artwork.cover && !artwork.illustration) return;
+        if (encode) {
+            // Detect missing tooling before incurring generation charges.
+            await runTool('ffmpeg', ['-version'], paths.audioDir);
+            if (!artwork.cover) backgroundGenerateCover(slug, paths, config, outline);
+            let buffers;
+            if (index === 0) {
+                buffers = [await fs.promises.readFile(paths.videoIntroAudio)];
+            } else {
+                if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
+                const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
+                logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
+                buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice,
+                    instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
+            }
+            // Artwork may have finished generating while narration was prepared.
+            artwork = await audioArtwork(paths, index);
+            await publishMp3(file, buffers, index, metadata, artwork.cover, artwork.illustration);
+            logInfo('Finished audio for track ' + index + ' of story ' + slug);
+        } else {
+            logInfo('Updating MP3 artwork for track ' + index + ' of story ' + slug);
+            await retagMp3(file, index, metadata, artwork.cover, artwork.illustration);
+        }
+        await writeFileAtomic(paths.audioArtworkCache(index), JSON.stringify({
+            key: cacheKey(), version: await getImageVersion(file), narration
+        }), 'utf8');
     });
 }
 
@@ -588,11 +638,13 @@ async function serveChapterAudio(slug, chapterIndex, serverConfig, method, range
 
     const outlineResult = await ensureOutline(slug, paths, storyConfig);
     const outline = outlineResult.outline;
-    if (!outline.chapters || outline.chapters.length < chapterIndex) return buildMissing();
+    if (!outline.chapters?.length || chapterIndex < 0 || outline.chapters.length < chapterIndex) return buildMissing();
 
-    // Media probes should not synthesize a chapter just to learn its length.
-    if (method === 'HEAD' && !await fileExists(paths.audioFile(chapterIndex))) {
-        return {statusCode: 200, headers: {'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes'}};
+    // Probes never synthesize narration or rewrite artwork tags, including track 0.
+    if (method === 'HEAD') {
+        return await fileExists(paths.audioFile(chapterIndex))
+            ? audioResponse(paths.audioFile(chapterIndex), method, range)
+            : {statusCode: 200, headers: {'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes'}};
     }
     await ensureAudio(chapterIndex, slug, paths, outline, storyConfig);
     if (response && (response.destroyed || response.writableEnded)) return;
@@ -603,22 +655,34 @@ async function serveChapterAudio(slug, chapterIndex, serverConfig, method, range
 }
 
 async function ensureZip(slug, paths, outline, storyConfig) {
-    return generateOnce('zip:' + slug, async () => {
-        if (await fileExists(paths.zipFile)) return paths.zipFile;
+    return generateOnce('zip:' + paths.base, async () => {
         await ensureDir(paths.audioDir);
         await runTool('zip', ['-v'], paths.audioDir);
         const names = [];
-        for (let i = 1; i <= outline.chapters.length; i++) {
+        for (let i = 0; i <= outline.chapters.length; i++) {
             await ensureAudio(i, slug, paths, outline, storyConfig);
             names.push(path.basename(paths.audioFile(i)));
         }
+        const audioNames = [...names];
+        const signature = async () => JSON.stringify({format: 1,
+            outline: await getImageVersion(paths.outline),
+            audio: await Promise.all(audioNames.map(name => getImageVersion(path.join(paths.audioDir, name))))});
+        const current = await signature();
+        const previous = await fs.promises.readFile(paths.zipCache, 'utf8').catch(error => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        });
+        if (previous === current && await fileExists(paths.zipFile)) return paths.zipFile;
         await writeFileAtomic(paths.playlistFile, playlist(outline), 'utf8');
         names.push(path.basename(paths.playlistFile));
         const tmp = paths.zipFile + '.tmp.zip';
         try {
             await fs.promises.rm(tmp, {force: true});
             await runTool('zip', ['-q', '-0', tmp, ...names], paths.audioDir);
+            // The archive must describe the same audio versions it was built from.
+            if (await signature() !== current) throw new Error('Audio changed during archive generation; retry');
             await fs.promises.rename(tmp, paths.zipFile);
+            await writeFileAtomic(paths.zipCache, current, 'utf8');
             return paths.zipFile;
         } finally {
             await fs.promises.rm(tmp, {force: true});
@@ -1235,19 +1299,22 @@ function requireVideoImages(sources) {
 }
 
 async function ensureVideoIntro(slug, paths, config, sources) {
-    const previous = await fs.promises.readFile(paths.videoIntroCache, 'utf8').catch(error => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
+    return generateOnce('video-intro:' + paths.base, async () => {
+        const previous = await fs.promises.readFile(paths.videoIntroCache, 'utf8').catch(error => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+        });
+        const version = await getImageVersion(paths.videoIntroAudio);
+        if (version && previous === JSON.stringify({key: sources.introKey, version})) return;
+        await runTool('ffmpeg', ['-version'], paths.base);
+        logInfo('Generating video introduction for ' + slug);
+        const buffers = await textToSpeech(sources.intro.text, {model: config.ttsModel, voice: config.voice,
+            instructions: config.ttsInstructions, label: slug + ' video introduction'});
+        await writeFileAtomic(paths.videoIntroAudio, Buffer.concat(buffers));
+        await writeFileAtomic(paths.videoIntroCache, JSON.stringify({
+            key: sources.introKey, version: await getImageVersion(paths.videoIntroAudio)
+        }), 'utf8');
     });
-    const version = await getImageVersion(paths.videoIntroAudio);
-    if (version && previous === JSON.stringify({key: sources.introKey, version})) return;
-    logInfo('Generating video introduction for ' + slug);
-    const buffers = await textToSpeech(sources.intro.text, {model: config.ttsModel, voice: config.voice,
-        instructions: config.ttsInstructions, label: slug + ' video introduction'});
-    await writeFileAtomic(paths.videoIntroAudio, Buffer.concat(buffers));
-    await writeFileAtomic(paths.videoIntroCache, JSON.stringify({
-        key: sources.introKey, version: await getImageVersion(paths.videoIntroAudio)
-    }), 'utf8');
 }
 
 async function currentVideoTitleCard(paths, intro, coverVersion, config) {
@@ -1307,7 +1374,7 @@ function ensureStoryVideo(slug, paths, config) {
             logInfo('Preparing video for story ' + slug);
             await checkVideoEncoder(paths.base);
             if (!initial.coverVersion) await ensureCover(slug, paths, config, outline);
-            await ensureVideoIntro(slug, paths, config, initial);
+            await ensureAudio(0, slug, paths, outline, config);
             for (let i = 1; i <= outline.chapters.length; i++) {
                 await ensureAudio(i, slug, paths, outline, config);
                 logInfo('Video audio ready for chapter ' + i + '/' + outline.chapters.length + ' of ' + slug);
@@ -1959,6 +2026,7 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         '<div class="story-links small">' + exportLink +
         (hasOutline ?
             '<a class="story-link" href="' + storyPath + '/feed.rss">RSS feed</a>' +
+            '<a class="story-link" href="' + storyPath + '/audio/000.mp3">Introduction (MP3)</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' +
             (chapterSection ? '<a class="story-link" href="' + storyPath + '/' + safeSlug + '.mp4" target="_blank" rel="noopener">Play video (MP4)</a>' : '') : '') +

@@ -61,7 +61,10 @@ test('atomic imports, normalized Markdown and canonical media links', async t =>
     assert.ok((await get('audio/secret.m3u')).body.includes(link));
     assert.ok(playlist({chapters: [{title}]}).endsWith('\n001.mp3\n'));
     assert.equal((await get('chapters/001.mp3')).status, 404);
-    assert.equal((await get('audio/000.mp3')).status, 404);
+    const introHead = await get('audio/000.mp3', 'HEAD');
+    assert.equal(introHead.status, 200);
+    assert.equal(introHead.headers['Content-Length'], undefined);
+    await assert.rejects(fs.stat(path.join(dir, 'audio', '000.mp3')), {code: 'ENOENT'});
     assert.equal((await get('chapters/0.md')).status, 404);
     assert.ok((await get('feed.rss')).body.includes('length="0"'));
     await fs.mkdir(path.join(dir, 'audio'));

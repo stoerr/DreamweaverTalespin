@@ -149,13 +149,20 @@ Alternatively, stories exported from the browser app ("Export Story Data") can b
 
 Set `baseUrl` to the address reachable by your player. The fallback is http://localhost:<port>.
 The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` and the RSS feed link to
-`/stories/<slug>/audio/001.mp3`. The ZIP includes a separate relative playlist.
+`/stories/<slug>/audio/000.mp3` (the video introduction), followed by chapters starting at `001.mp3`. The ZIP includes 000.mp3 first and a separate relative playlist.
+
+MP3s contain ID3v2.3 title, album, artist and track tags. Available book covers and chapter
+illustrations are embedded directly as front-cover and illustration pictures; players may display
+only one picture. Cached MP3 artwork is refreshed without regenerating or re-encoding narration.
+Missing illustrations are not generated solely for tagging. Track 000 reuses the cached video intro
+and embeds the book cover. Old audio ZIPs are rebuilt automatically to include the intro and updated tags.
 The old chapters/*.mp3 URLs are retired.
 
-Existing chapter Markdown is normalized on read. Cached MP3s, ZIPs and EPUBs are reused.
+Existing chapter Markdown is normalized on read. Cached narration is reused; MP3 artwork tags and ZIPs refresh when their sources change. Cached EPUBs are reused.
 To regenerate an affected download, move it and dependent archives aside while the server is stopped.
 Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
 
 Run all offline regression tests from a source checkout with `npm test` (no `npm install` needed).
-They do not start a server or call OpenAI. GitHub Actions runs the same suite on pull requests
+They do not start a server or call OpenAI. MP3 integration tests use local FFmpeg/ffprobe
+and are skipped if those tools are unavailable; GitHub Actions ensures they are installed. GitHub Actions runs the same suite on pull requests
 targeting `develop` and on pushes to `develop`, using Node.js 22.
