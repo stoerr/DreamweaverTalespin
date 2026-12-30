@@ -156,4 +156,6 @@ Existing chapter Markdown is normalized on read. Cached MP3s, ZIPs and EPUBs are
 To regenerate an affected download, move it and dependent archives aside while the server is stopped.
 Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
 
-Offline regression suite from a source checkout: `node --test testserver/media.test.js`.
+Run all offline regression tests from a source checkout with `npm test` (no `npm install` needed).
+They do not start a server or call OpenAI. GitHub Actions runs the same suite on pull requests
+targeting `develop` and on pushes to `develop`, using Node.js 22.
