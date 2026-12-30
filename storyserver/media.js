@@ -12,7 +12,7 @@ const SILENCE_WINDOW_SAMPLES = Math.round(SAMPLE_RATE * 0.1);
 const SILENCE_DEVIATION = 0.05 * 32768;
 
 function playlist(outline, prefix = '') {
-    const lines = ['#EXTM3U'];
+    const lines = ['#EXTM3U', '#EXTINF:-1,Introduction', prefix + filename(0)];
     outline.chapters.forEach((ch, i) => {
         const title = ch.chaptertitle || ch.title || ('Chapter ' + (i + 1));
         lines.push('#EXTINF:-1,' + title.replace(/[\r\n]+/g, ' '), prefix + filename(i + 1));
@@ -127,7 +127,55 @@ function shortenSilences(pcm, onTrim = () => {}) {
     return Buffer.concat(pieces);
 }
 
-async function publishMp3(file, parts, index, config, cover) {
+function mp3Args(input, output, index, config, {cover, illustration, copyAudio = false} = {}) {
+    const args = ['-nostdin', '-loglevel', 'error'];
+    if (!copyAudio) args.push('-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1');
+    args.push('-i', input);
+    const images = [
+        ...(cover ? [{file: cover, title: 'Book cover', type: 'Cover (front)'}] : []),
+        ...(illustration ? [{file: illustration, title: 'Chapter illustration', type: 'Illustration'}] : [])
+    ];
+    for (const image of images) args.push('-i', image.file);
+    // Drop old APIC streams and replace them with the current artwork.
+    args.push('-map', '0:a:0', '-c:a', copyAudio ? 'copy' : 'libmp3lame');
+    if (!copyAudio) args.push('-q:a', '4');
+    args.push('-id3v2_version', '3');
+    for (const [i, image] of images.entries()) {
+        args.push('-map', (i + 1) + ':v:0', '-c:v:' + i, 'copy', '-disposition:v:' + i, 'attached_pic',
+            '-metadata:s:v:' + i, 'title=' + image.title, '-metadata:s:v:' + i, 'comment=' + image.type);
+    }
+    const title = config.trackTitle || (config.title ? config.title + ' - ' : '') +
+        (index === 0 ? 'Introduction' : 'Chapter ' + index);
+    args.push('-metadata', 'track=' + index, '-metadata', 'title=' + title);
+    if (config.title) args.push('-metadata', 'album=' + config.title);
+    if (config.author) args.push('-metadata', 'artist=' + config.author);
+    return [...args, output];
+}
+
+async function stageArtwork(dir, cover, illustration) {
+    const artwork = {};
+    for (const [name, source] of Object.entries({cover, illustration})) {
+        if (!source) continue;
+        const target = path.join(dir, name + '.jpg');
+        await fs.promises.copyFile(source, target);
+        artwork[name] = target;
+    }
+    return artwork;
+}
+
+async function retagMp3(file, index, config, cover, illustration) {
+    const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-tags-'));
+    try {
+        const artwork = await stageArtwork(dir, cover, illustration);
+        const tagged = path.join(dir, 'tagged.mp3');
+        await runTool('ffmpeg', mp3Args(file, tagged, index, config, {...artwork, copyAudio: true}), dir);
+        await fs.promises.rename(tagged, file);
+    } finally {
+        await fs.promises.rm(dir, {recursive: true, force: true});
+    }
+}
+
+async function publishMp3(file, parts, index, config, cover, illustration) {
     const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-'));
     try {
         const tagged = path.join(dir, 'tagged.mp3');
@@ -141,20 +189,13 @@ async function publishMp3(file, parts, index, config, cover) {
                 MAX_PAUSE_SECONDS.toFixed(3) + 's (removed ' + removedSeconds.toFixed(3) + 's)');
         });
         await fs.promises.writeFile(path.join(dir, 'source.pcm'), pcm);
-        const args = ['-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'source.pcm'];
-        if (cover) args.push('-i', cover);
-        args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', '4', '-id3v2_version', '3');
-        if (cover) args.push('-map', '1:v:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic',
-            '-metadata:s:v:0', 'comment=Cover (front)');
-        args.push('-metadata', 'track=' + index, '-metadata',
-            'title=' + (config.title ? config.title + ' - ' : '') + 'Chapter ' + index);
-        if (config.title) args.push('-metadata', 'album=' + config.title);
-        if (config.author) args.push('-metadata', 'artist=' + config.author);
-        await runTool('ffmpeg', [...args, tagged], dir);
+        const artwork = await stageArtwork(dir, cover, illustration);
+        await runTool('ffmpeg', mp3Args('source.pcm', tagged, index, config, artwork), dir);
         await fs.promises.rename(tagged, file);
     } finally {
         await fs.promises.rm(dir, {recursive: true, force: true});
     }
 }
 
-module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3, shortenSilences};
+module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage,
+    publishMp3, retagMp3, shortenSilences};

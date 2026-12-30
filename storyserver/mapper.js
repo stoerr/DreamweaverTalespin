@@ -282,7 +282,7 @@ async function handleRequest(req, res, serverConfig) {
             const match = /^(\d+)\.mp3$/.exec(parts[3]);
             if (match) {
                 const index = Number(match[1]);
-                if (!Number.isSafeInteger(index) || index < 1) return sendResponse(res, {statusCode: 404});
+                if (!Number.isSafeInteger(index) || index < 0) return sendResponse(res, {statusCode: 404});
                 const result = await serveChapterAudio(slug, index, serverConfig, method, req.headers.range, res);
                 return sendResponse(res, result);
             }

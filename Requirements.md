@@ -63,7 +63,11 @@ background.
   Do not remove intentional repeated text. Before encoding server-generated chapter MP3s, treat a continuous second as a break when every normalized PCM sample
   differs from its centered 100 ms moving average by at most 0.05. Shorten uninterrupted breaks longer than two
   seconds to two seconds, including across segment boundaries.
-  Log the original offset, duration and amount removed; keep existing MP3s untouched.
+  Log the original offset, duration and amount removed; preserve existing MP3 narration without re-encoding when updating tags.
+- MP3s carry ID3v2.3 title, album, artist and track tags, plus available book-cover and corresponding chapter-illustration pictures.
+  Refresh embedded artwork in cached MP3s without regenerating or re-encoding speech.
+  Expose the video's title/subtitle/short-description narration as audio/000.mp3 with track number 0 and book-cover art.
+  Reuse the cached video-introduction narration, and include 000.mp3 first in audio playlists, RSS and the all-audio ZIP.
 - Add book titles and subtitles to cover title cards with OpenAI image editing, using the original cover as a reference.
   Cache the separate edited image for the video introduction and story list; keep the original cover unchanged.
   Do not render cover titles with FFmpeg.

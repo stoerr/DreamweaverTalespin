@@ -34,6 +34,9 @@ Setup
    - chatModel, ttsModel, imageModel, voice, temperature: OpenAI settings; defaults are fine.
      Narration uses gpt-realtime-2.1-mini / marin by default and is encoded as variable-bitrate mono MP3 (LAME quality 4).
      Existing Speech API model names automatically use Realtime mini; unsupported legacy voices use marin.
+     MP3s include ID3v2.3 title, album, artist (author, default Dreamweaver Talespin) and track tags.
+     The book cover and matching chapter illustration are embedded as pictures when available.
+     Players may show only one picture. Artwork updates preserve encoded narration without re-encoding.
    - imageQuality and imageSize control newly generated artwork. Defaults are low and 1280x720 (width x height).
    - storiesDir  where stories are stored (default ./stories).
 
@@ -77,3 +80,11 @@ On a story page, open Story tools and choose Play video (MP4).
 Prepare all chapter illustrations first; missing chapter audio is synthesized as needed.
 The new tab waits for the server to render a 1280x720 H.264/AAC MP4. The video opens with the book cover, title and subtitle, with spoken title, subtitle and short description; missing cover art is generated as needed. The server always uses OpenAI image editing to add the title and subtitle to a separate cached cover image (the original cover is not modified). Older cached title cards and MP4s are regenerated lazily with the new rendering version. Each chapter starts with a two-second silent pause on its image. Intro narration and existing chapter audio are reused when possible.
 When rendering finishes, the browser plays the MP4; use the browser's save or download controls if needed. If the request times out, retry the same link; the render continues. One current MP4 is cached per story.
+
+Audio introduction and archives
+-------------------------------
+The video introduction (title, subtitle and short description) is also available as
+/stories/<slug>/audio/000.mp3, with track number 0 and book-cover artwork. It reuses
+the video narration cache. The playlist, RSS and Download all audio ZIP include
+000.mp3 before chapters 001.mp3, 002.mp3, and so on. Old ZIPs rebuild automatically;
+updated pictures are embedded without generating or re-encoding chapter speech.
