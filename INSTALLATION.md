@@ -142,6 +142,13 @@ Alternatively, stories exported from the browser app ("Export Story Data") can b
 
 - **`start.sh` says it started, but the port does not answer.** Read `logs/dreamweaver.log`. A missing Node.js or a port already in use shows up there.
 - **`Missing OPENAI_API_KEY environment variable`** in the log: export `OPENAI_API_KEY` in the shell before `start.sh`, then restart with `stop.sh` and `start.sh`.
+- **`WebSocket is not defined`** or **`Story server requires Node.js 22 or newer`**: Realtime narration needs Node's built-in WebSocket. Upgrade to Node.js 22 or newer and restart the server. Check the runtime in the same service/cron environment that launches it, since its PATH may select an older Node than your interactive shell:
+
+  ```sh
+  node -p 'JSON.stringify({version: process.version, executable: process.execPath, WebSocket: typeof globalThis.WebSocket})'
+  ```
+
+  `WebSocket` must be `function`. Set the service's PATH to select the newer Node installation and remove `--no-experimental-websocket` from Node arguments or `NODE_OPTIONS` if present. `bin/start.sh` checks this before stopping an existing instance; direct server startup also checks before listening. Successful startup logs the Node version and executable path.
 - **Upload returns 401** when the supplied admin token is missing or incorrect. **Upload returns 403** when the server has no admin token configured. Restart the server after changing `server.conf`.
 - **Port already in use:** change `port` and `baseUrl` in `server.conf`.
 

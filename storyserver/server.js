@@ -4,6 +4,7 @@ const path = require('path');
 const {handleRequest} = require('./mapper');
 const {DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {STORIES_DIR, DEFAULT_IMAGE_QUALITY, DEFAULT_IMAGE_SIZE} = require('./storygen');
+const {assertSupportedRuntime} = require('./runtime');
 
 function parseConfigLine(line) {
     const idx = line.indexOf('=');
@@ -61,6 +62,7 @@ function loadServerConfig() {
 }
 
 function start() {
+    assertSupportedRuntime();
     const serverConfig = loadServerConfig();
 
     const server = http.createServer(function (req, res) {
@@ -80,6 +82,7 @@ function start() {
     });
 
     server.listen(serverConfig.port, function () {
+        console.error(new Date().toISOString().split('.')[0] + ' INFO ' + 'Node.js ' + process.version + ' at ' + process.execPath);
         console.error(new Date().toISOString().split('.')[0] + ' INFO ' + 'Story server listening on port ' + serverConfig.port + ' using stories dir ' + serverConfig.storiesDir);
     });
 }

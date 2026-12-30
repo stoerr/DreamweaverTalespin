@@ -3,6 +3,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const {setTimeout: delay} = require('timers/promises');
 const {Connection, splitText, NarrationStats} = require('../docs/realtime-speech');
+const {assertSupportedRuntime} = require('./runtime');
 
 const DEFAULT_TTS_MODEL = 'gpt-realtime-2.1-mini';
 const DEFAULT_VOICE = 'marin';
@@ -121,6 +122,8 @@ async function callChatCompletions(messages, opts) {
 // Match the SPA: independent 500–1000 character narration segments.
 // Return only validated raw PCM; it will be MP3-encoded once for the whole chapter.
 async function textToSpeech(text, opts = {}) {
+    // Missing runtime APIs cannot recover through retries or client-secret requests.
+    assertSupportedRuntime();
     const key = getApiKey();
     const model = normalizeSpeechModel(opts.model);
     const voice = normalizeSpeechVoice(opts.voice);

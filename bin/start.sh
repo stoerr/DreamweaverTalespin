@@ -10,6 +10,9 @@ done
 SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 
+# Check before stopping an existing instance or reporting background startup success.
+node "$ROOT_DIR/storyserver/runtime.js"
+
 WORK_DIR="${PWD:-$(pwd)}"
 LOG_DIR="$WORK_DIR/logs"
 PID_FILE="$LOG_DIR/dreamweaver.pid"

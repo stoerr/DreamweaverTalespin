@@ -55,6 +55,13 @@ app. The app uses its own browser-local OpenAI API key; use HTTPS or localhost
 for clipboard access and offline support. The PID is in ./logs/dreamweaver.pid.
 To run in the foreground instead: node INSTALL_DIR/storyserver/server.js
 
+If narration reports "WebSocket is not defined", upgrade to Node.js 22 or newer
+and restart. Make sure the service/cron PATH selects the newer Node, and remove
+--no-experimental-websocket from Node arguments or NODE_OPTIONS if present.
+Check in the same environment that launches the server:
+    node -p 'JSON.stringify({version: process.version, executable: process.execPath, WebSocket: typeof globalThis.WebSocket})'
+WebSocket must be "function". Startup checks the runtime and logs its version/path.
+
 Importing a story
 -----------------
 In the browser app, use Transfer to Server, enter the adminToken and story ID,
