@@ -64,6 +64,9 @@ background.
   differs from its centered 100 ms moving average by at most 0.05. Shorten uninterrupted breaks longer than two
   seconds to two seconds, including across segment boundaries.
   Log the original offset, duration and amount removed; keep existing MP3s untouched.
+- Add book titles and subtitles to cover title cards with OpenAI image editing, using the original cover as a reference.
+  Cache the separate edited image for the video introduction and story list; keep the original cover unchanged.
+  Do not render cover titles with FFmpeg.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

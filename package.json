@@ -5,7 +5,8 @@
   "main": "dev-server.js",
   "scripts": {
     "start": "node dev-server.js",
-    "dev": "node dev-server.js"
+    "dev": "node dev-server.js",
+    "test": "node --test testserver/*.test.js"
   },
   "keywords": [
     "ai",

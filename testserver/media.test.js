@@ -9,7 +9,7 @@ const {finished} = require('node:stream/promises');
 const {handleRequest} = require('../storyserver/mapper');
 const {playlist, shortenSilences} = require('../storyserver/media');
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
-const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardLayout, titleCardArgs,
+const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey,
     titleCardPrompt, titleCardCacheKey, videoEncoderArgs, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
 const {importStoryFromExport} = require('../storyserver/storygen');
 const normalize = require('../docs/chapter-body');
@@ -120,6 +120,14 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
         intro: introNarrationKey(bookIntro(outline, storyConfig, 'video-story'), storyConfig),
         sources: [[await version(image), await version(audio)]]
     }));
+    const videoCache = path.join(dir, '.video-sources.json');
+    const currentSignature = await fs.readFile(videoCache, 'utf8');
+    const oldSignature = JSON.parse(currentSignature);
+    oldSignature.format = 2; // The former FFmpeg title-card format.
+    await fs.writeFile(videoCache, JSON.stringify(oldSignature));
+    const legacy = await req('video-story.mp4', 'HEAD');
+    assert.equal(legacy.headers['Content-Length'], undefined);
+    await fs.writeFile(videoCache, currentSignature);
     const head = await req('video-story.mp4', 'HEAD');
     assert.equal(head.status, 200);
     assert.equal(head.body, '');
@@ -167,28 +175,17 @@ test('video encoder uses chapter image instead of attached MP3 cover and concate
 });
 
 
-test('video introduction uses book metadata and safe title/subtitle text files', () => {
+test('video introduction uses book metadata and speech settings', () => {
     const config = {title: 'Fallback', ttsModel: 'gpt-realtime-2.1-mini', voice: 'marin'};
     const intro = bookIntro({title: "A: 100% Story", subtitle: "The 'other' book", description: 'Short description.'}, config, 'slug');
     assert.equal(intro.text, "A: 100% Story\n\nThe 'other' book\n\nShort description.");
     assert.equal(bookIntro({}, config, 'slug').text, 'Fallback');
     assert.notEqual(introNarrationKey(intro, config), introNarrationKey(intro, {...config, voice: 'cedar'}));
     assert.notEqual(introNarrationKey(intro, config), introNarrationKey({...intro, text: intro.text + ' Changed.'}, config));
-    const layout = titleCardLayout(intro.title, intro.subtitle);
-    assert.equal(layout.titleText, intro.title);
-    assert.equal(layout.subtitleText, intro.subtitle);
-    const args = titleCardArgs('cover.jpg', 'title-card.jpg', layout);
-    const filter = args[args.indexOf('-vf') + 1];
-    assert.match(filter, /textfile=title\.txt:expansion=none/);
-    assert.match(filter, /textfile=subtitle\.txt:expansion=none/);
-    assert.ok(!filter.includes(intro.title));
-    assert.ok(!titleCardArgs('cover.jpg', 'title-card.jpg', titleCardLayout('Title', '')).join(' ').includes('subtitle.txt'));
-    const wrapped = titleCardLayout('A very long book title that should wrap over multiple lines', '');
-    assert.ok(wrapped.titleText.includes('\n'));
 });
 
 
-test('FFmpeg without drawtext passes the encoder preflight and can use an edited title card', () => {
+test('video encoding requires no drawtext and uses an OpenAI-edited title card', () => {
     const preflight = videoEncoderArgs();
     assert.ok(!preflight.join(' ').includes('drawtext'));
     assert.equal(preflight[preflight.indexOf('-c:v') + 1], 'libx264');

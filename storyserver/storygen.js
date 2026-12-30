@@ -4,7 +4,7 @@ const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
-    checkVideoEncoder, renderTitleCard, publishVideo} = require('./video');
+    checkVideoEncoder, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -1269,14 +1269,10 @@ async function ensureVideoTitleCard(slug, paths, config, sources) {
         const key = titleCardCacheKey(sources.intro, sources.coverVersion, config);
         if (await getImageVersion(paths.cover) !== sources.coverVersion)
             throw new Error('Book cover changed during title card preparation; retry');
-        if (await canRenderImageCaption()) {
-            await renderTitleCard(paths.videoTitleCard, paths.cover, sources.intro.title, sources.intro.subtitle);
-        } else {
-            logInfo('FFmpeg drawtext unavailable; generating video title card with OpenAI for ' + slug);
-            const cover = await fs.promises.readFile(paths.cover);
-            await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
-                {...config, imageSize: '1280x720'}, [cover]);
-        }
+        logInfo('Generating video title card with OpenAI for ' + slug);
+        const cover = await fs.promises.readFile(paths.cover);
+        await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
+            {...config, imageSize: '1280x720'}, [cover]);
         if (await getImageVersion(paths.cover) !== sources.coverVersion)
             throw new Error('Book cover changed during title card generation; retry');
         await writeFileAtomic(paths.videoTitleCardCache, JSON.stringify({

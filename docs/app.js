@@ -48,6 +48,7 @@ const pauseBtn = document.getElementById('pause-btn');
 const previousParagraphBtn = document.getElementById('previous-paragraph-btn');
 const nextParagraphBtn = document.getElementById('next-paragraph-btn');
 const stopBtn = document.getElementById('stop-btn');
+const trackBtn = document.getElementById('track-btn');
 const copyStoryBtn = document.getElementById('copy-story-btn');
 const exportStoryBtn = document.getElementById('export-story-btn');
 const importStoryBtn = document.getElementById('import-story-btn');
@@ -1760,6 +1761,7 @@ function highlightParagraphForCharIndex(charIndex) {
         paragraphEl.classList.add('tts-highlight');
         currentHighlightedParagraphIndex = paragraphIdx;
         updateParagraphNavigationState();
+        if (trackFollow && !isParagraphInView(paragraphEl)) scrollToCurrentParagraph();
     }
 }
 
@@ -1768,6 +1770,48 @@ function highlightPlaybackPosition(session, charIndex) {
     session.positionChar = charIndex;
     if (currentParagraphChapterIdx === session.chapterIdx) highlightParagraphForCharIndex(charIndex);
 }
+
+// Track mode: jump to the paragraph being read and scroll along while it stays on.
+// Hand scrolling (wheel, touch, scroll keys, scrollbar) switches it off again.
+let trackFollow = false;
+
+function isParagraphInView(el) {
+    const r = el.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight;
+}
+
+function scrollToCurrentParagraph() {
+    const el = document.querySelector('#chapter-text .chapter-paragraph.tts-highlight');
+    if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+
+function setTrackFollow(on) {
+    trackFollow = on;
+    trackBtn.classList.toggle('active', on);
+    trackBtn.setAttribute('aria-pressed', String(on));
+    if (on) scrollToCurrentParagraph();
+}
+
+function disableTrackOnUserScroll() {
+    if (!trackFollow) return;
+    setTrackFollow(false);
+    logActivity('🎯 Track off (scrolled by hand)');
+}
+
+trackBtn.addEventListener('click', () => {
+    logActivity(trackFollow ? '🎯 Track off' : '🎯 Track on');
+    setTrackFollow(!trackFollow);
+});
+
+window.addEventListener('wheel', disableTrackOnUserScroll, {passive: true});
+window.addEventListener('touchmove', disableTrackOnUserScroll, {passive: true});
+window.addEventListener('keydown', e => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) disableTrackOnUserScroll();
+});
+// Scrollbar drags land on the document root, not on a page element
+window.addEventListener('pointerdown', e => {
+    if (e.target === document.documentElement || e.target === document.body) disableTrackOnUserScroll();
+});
 
 function normalizeStartCharToParagraph(paragraphs, startChar) {
     if (!paragraphs.length) return 0;
@@ -2547,6 +2591,7 @@ if (exportStoryBtn) {
                 : 0;
             logActivity(`✅ Exported story data to clipboard (${chapters} outline entries)`);
             showClipboardFeedback(exportStoryBtn, 'Export Story Data', 'btn-outline-primary');
+            alert('The story data has been copied to the clipboard.');
         } catch (err) {
             logError('Failed to export story data', err);
             alert('Failed to copy the export JSON to the clipboard. Please check browser permissions.');
