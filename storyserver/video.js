@@ -130,6 +130,20 @@ async function snapshot(source, target) {
     }
 }
 
+async function renderTitleCard(file, cover, title, subtitle) {
+    const dir = await fs.mkdtemp(path.join(path.dirname(file), '.title-card-'));
+    try {
+        await snapshot(cover, path.join(dir, 'cover.jpg'));
+        const layout = titleCardLayout(title, subtitle);
+        await fs.writeFile(path.join(dir, 'title.txt'), layout.titleText, 'utf8');
+        await fs.writeFile(path.join(dir, 'subtitle.txt'), layout.subtitleText, 'utf8');
+        await runTool('ffmpeg', titleCardArgs('cover.jpg', 'title-card.jpg', layout), dir);
+        await fs.rename(path.join(dir, 'title-card.jpg'), file);
+    } finally {
+        await fs.rm(dir, {recursive: true, force: true});
+    }
+}
+
 async function publishVideo(file, chapters, {title, intro, onProgress, beforePublish}) {
     if (!chapters.length) throw new Error('No chapters for video');
     const dir = await fs.mkdtemp(path.join(path.dirname(file), '.video-'));
@@ -143,16 +157,8 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
         // Render the title card once, then encode the intro with the same
         // stream parameters as the chapters for lossless MP4 concatenation.
         await snapshot(intro.audio, path.join(dir, 'intro.pcm'));
-        if (intro.titleCard) {
-            // The image already contains the typography; no drawtext required.
-            await snapshot(intro.titleCard, path.join(dir, 'title-card.jpg'));
-        } else {
-            await snapshot(intro.image, path.join(dir, 'cover.jpg'));
-            const layout = titleCardLayout(intro.title, intro.subtitle);
-            await fs.writeFile(path.join(dir, 'title.txt'), layout.titleText, 'utf8');
-            await fs.writeFile(path.join(dir, 'subtitle.txt'), layout.subtitleText, 'utf8');
-            await runTool('ffmpeg', titleCardArgs('cover.jpg', 'title-card.jpg', layout), dir);
-        }
+        // Both local and OpenAI-rendered cards already contain the title.
+        await snapshot(intro.titleCard, path.join(dir, 'title-card.jpg'));
         await runTool('ffmpeg', chapterVideoArgs('title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}), dir, VIDEO_TIMEOUT);
         const entries = ["file 'intro.mp4'"];
         for (let i = 0; i < chapters.length; i++) {
@@ -177,4 +183,4 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
 
 module.exports = {VIDEO_FORMAT_VERSION, CHAPTER_PAUSE_MS, bookIntro, introNarrationKey, titleCardLayout,
     titleCardArgs, titleCardPrompt, titleCardCacheKey, chapterVideoArgs, concatVideoArgs, videoEncoderArgs,
-    checkVideoEncoder, publishVideo};
+    checkVideoEncoder, renderTitleCard, publishVideo};

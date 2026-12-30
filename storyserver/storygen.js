@@ -4,7 +4,7 @@ const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
-    checkVideoEncoder, publishVideo} = require('./video');
+    checkVideoEncoder, renderTitleCard, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -1250,29 +1250,53 @@ async function ensureVideoIntro(slug, paths, config, sources) {
     }), 'utf8');
 }
 
-async function ensureVideoTitleCard(slug, paths, config, sources) {
-    if (await canRenderImageCaption()) return null;
-    // Some lightweight FFmpeg builds omit drawtext. Reuse an edited title
-    // card if the cover, title/subtitle and image settings are unchanged.
-    const key = titleCardCacheKey(sources.intro, sources.coverVersion, config);
+async function currentVideoTitleCard(paths, intro, coverVersion, config) {
+    if (!coverVersion) return null;
+    const key = titleCardCacheKey(intro, coverVersion, config);
     const previous = await fs.promises.readFile(paths.videoTitleCardCache, 'utf8').catch(error => {
         if (error.code === 'ENOENT') return null;
         throw error;
     });
     const version = await getImageVersion(paths.videoTitleCard);
-    if (version && previous === JSON.stringify({key, version})) return paths.videoTitleCard;
-    logInfo('FFmpeg drawtext unavailable; generating video title card with OpenAI for ' + slug);
-    const cover = await fs.promises.readFile(paths.cover);
-    if (await getImageVersion(paths.cover) !== sources.coverVersion)
-        throw new Error('Book cover changed during title card preparation; retry');
-    await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
-        {...config, imageSize: '1280x720'}, [cover]);
-    if (await getImageVersion(paths.cover) !== sources.coverVersion)
-        throw new Error('Book cover changed during title card generation; retry');
-    await writeFileAtomic(paths.videoTitleCardCache, JSON.stringify({
-        key, version: await getImageVersion(paths.videoTitleCard)
-    }), 'utf8');
-    return paths.videoTitleCard;
+    return version && previous === JSON.stringify({key, version}) ? paths.videoTitleCard : null;
+}
+
+async function ensureVideoTitleCard(slug, paths, config, sources) {
+    // The story page and video request can arrive concurrently.
+    await generateOnce('video-title-card:' + paths.base, async () => {
+        const cached = await currentVideoTitleCard(paths, sources.intro, sources.coverVersion, config);
+        if (cached) return cached;
+        const key = titleCardCacheKey(sources.intro, sources.coverVersion, config);
+        if (await getImageVersion(paths.cover) !== sources.coverVersion)
+            throw new Error('Book cover changed during title card preparation; retry');
+        if (await canRenderImageCaption()) {
+            await renderTitleCard(paths.videoTitleCard, paths.cover, sources.intro.title, sources.intro.subtitle);
+        } else {
+            logInfo('FFmpeg drawtext unavailable; generating video title card with OpenAI for ' + slug);
+            const cover = await fs.promises.readFile(paths.cover);
+            await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
+                {...config, imageSize: '1280x720'}, [cover]);
+        }
+        if (await getImageVersion(paths.cover) !== sources.coverVersion)
+            throw new Error('Book cover changed during title card generation; retry');
+        await writeFileAtomic(paths.videoTitleCardCache, JSON.stringify({
+            key, version: await getImageVersion(paths.videoTitleCard)
+        }), 'utf8');
+        return paths.videoTitleCard;
+    });
+    const card = await currentVideoTitleCard(paths, sources.intro, sources.coverVersion, config);
+    if (!card || await getImageVersion(paths.cover) !== sources.coverVersion)
+        throw new Error('Book title card changed during preparation; retry');
+    return card;
+}
+
+function backgroundGenerateVideoTitleCard(slug, paths, config, outline) {
+    (async () => {
+        if (!await fileExists(paths.cover)) await ensureCover(slug, paths, config, outline);
+        const coverVersion = await getImageVersion(paths.cover);
+        if (!coverVersion) return;
+        await ensureVideoTitleCard(slug, paths, config, {intro: bookIntro(outline, config, slug), coverVersion});
+    })().catch(error => logError('Video title card unavailable for story ' + slug, error));
 }
 
 function ensureStoryVideo(slug, paths, config) {
@@ -1405,6 +1429,24 @@ async function serveCoverImage(slug, serverConfig, method) {
         backgroundGenerateCover(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
     }
     return buildPendingImage();
+}
+
+// The story list requests only stored artwork. Never start a paid job here,
+// and keep cover.jpg (including its regeneration controls) unchanged.
+async function serveListCover(slug, serverConfig, method) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    const raw = await loadStoryConfig(paths);
+    if (!raw) return buildMissing();
+    const coverVersion = await getImageVersion(paths.cover);
+    if (!coverVersion) return buildMissing();
+    const outline = await loadOutline(paths);
+    const config = normalizeStoryConfig(raw, serverConfig);
+    const modified = await currentVideoTitleCard(paths, bookIntro(outline || {}, config, slug), coverVersion, config);
+    const buffer = await fs.promises.readFile(modified || paths.cover);
+    const response = buildImageResponse(buffer);
+    response.headers['Cache-Control'] = 'no-cache';
+    if (method === 'HEAD') response.body = undefined;
+    return response;
 }
 
 async function getImageVersion(file) {
@@ -2175,7 +2217,7 @@ function buildStoryListHtml(stories) {
     const cards = stories.map(story => {
         const url = '/stories/' + xmlEscape(story.slug);
         // Request only saved covers. A request for missing artwork can start generation.
-        const cover = story.coverReady ? '<img loading="lazy" decoding="async" alt="" src="' + url + '/cover.jpg">' : '';
+        const cover = story.coverReady ? '<img loading="lazy" decoding="async" alt="" src="' + url + '/list-cover.jpg">' : '';
         return '<article class="library-card"><a class="library-book" href="' + url + '/index.html">' +
             '<div class="library-jacket' + (cover ? '' : ' library-jacket-empty') + '">' + cover + '</div>' +
             '<div class="library-copy"><h2>' + xmlEscape(story.title) + '</h2>' +
@@ -2224,9 +2266,10 @@ async function serveStoryIndex(slug, serverConfig) {
             ensureCharacterSheets(slug, paths, storyConfig, outline, characters).catch(error => {
                 logError('Character sheets unavailable for story ' + slug, error);
             });
-        } else {
-            backgroundGenerateCover(slug, paths, storyConfig, outline);
         }
+        // Keep showing the title-less cover here. The library uses the
+        // separately generated title card as soon as it is ready.
+        backgroundGenerateVideoTitleCard(slug, paths, storyConfig, outline);
     }
     const characterPreviews = await Promise.all(characters.map(async (character, index) => {
         const number = index + 1;
@@ -2434,6 +2477,7 @@ module.exports = {
     serveEpub,
     serveStoryVideo,
     serveCoverImage,
+    serveListCover,
     serveCoverGeneration,
     serveCharacterSheet,
     serveCharacterSheetGeneration,

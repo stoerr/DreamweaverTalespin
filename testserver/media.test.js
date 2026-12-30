@@ -204,3 +204,40 @@ test('FFmpeg without drawtext passes the encoder preflight and can use an edited
     assert.notEqual(key, titleCardCacheKey(intro, 'cover-v1', {...config, imageQuality: 'medium'}));
     assert.ok(!chapterVideoArgs('edited-title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}).join(' ').includes('drawtext'));
 });
+
+
+test('only the story list serves the current modified cover; missing or stale title cards use the original', async t => {
+    const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-list-cover-'));
+    t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
+    const config = {storiesDir, baseUrl: 'https://books.example/'};
+    const payload = {version: 1, storyState: {storyTitle: 'The Book', storySubtitle: 'A Mystery',
+        outline: [{title, description, chapterText}]}};
+    assert.equal((await importStoryFromExport('cover-story', payload, config)).statusCode, 201);
+    const dir = path.join(storiesDir, 'cover-story');
+    const req = (suffix, ...args) => request(config, '/stories/cover-story/' + suffix, ...args);
+    assert.equal((await req('list-cover.jpg')).status, 404);
+    const cover = path.join(dir, 'cover.jpg');
+    await fs.writeFile(cover, 'original');
+    assert.equal((await req('list-cover.jpg')).body, 'original');
+    const version = async file => {
+        const {ino, mtimeNs, size} = await fs.stat(file, {bigint: true});
+        return ino + '-' + mtimeNs + '-' + size;
+    };
+    const outline = JSON.parse(await fs.readFile(path.join(dir, 'outline.json'), 'utf8'));
+    const raw = JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8'));
+    const settings = {...raw, imageModel: 'gpt-image-2.5-flare', imageQuality: 'low'};
+    const card = path.join(dir, '.video-title-card.jpg');
+    await fs.writeFile(card, 'with-title');
+    const key = titleCardCacheKey(bookIntro(outline, settings, 'cover-story'), await version(cover), settings);
+    await fs.writeFile(path.join(dir, '.video-title-card.json'), JSON.stringify({key, version: await version(card)}));
+    const list = await request(config, '/storyindex.html');
+    assert.match(list.body, /\/stories\/cover-story\/list-cover\.jpg/);
+    assert.equal((await req('list-cover.jpg')).body, 'with-title');
+    const head = await req('list-cover.jpg', 'HEAD');
+    assert.equal(head.status, 200);
+    assert.equal(head.body, '');
+    assert.equal((await req('cover.jpg')).body, 'original');
+    await fs.writeFile(cover, 'new original cover');
+    assert.equal((await req('list-cover.jpg')).body, 'new original cover');
+    assert.equal((await req('cover.jpg')).body, 'new original cover');
+});
