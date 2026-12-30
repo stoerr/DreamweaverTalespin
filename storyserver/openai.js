@@ -2,7 +2,7 @@ const https = require('https');
 const fs = require('fs/promises');
 const path = require('path');
 const {setTimeout: delay} = require('timers/promises');
-const {Connection, splitText} = require('../docs/realtime-speech');
+const {Connection, splitText, NarrationStats} = require('../docs/realtime-speech');
 
 const DEFAULT_TTS_MODEL = 'gpt-realtime-2.1-mini';
 const DEFAULT_VOICE = 'marin';
@@ -118,7 +118,7 @@ async function callChatCompletions(messages, opts) {
     return message.content;
 }
 
-// Match the SPA: one independent response per paragraph (or long paragraph fragment).
+// Match the SPA: independent 500–1000 character narration segments.
 // Return only validated raw PCM; it will be MP3-encoded once for the whole chapter.
 async function textToSpeech(text, opts = {}) {
     const key = getApiKey();
@@ -129,10 +129,12 @@ async function textToSpeech(text, opts = {}) {
     const prompt = (await fs.readFile(path.join(__dirname, '../docs/prompts/realtime-speech.md'), 'utf8')).trim();
     if (!prompt) throw new Error('Realtime speech prompt is empty');
     const parts = [];
+    const stats = new NarrationStats(opts.label || 'server narration', chunks.length);
+    let outcome = 'failed';
     let connection = null;
     let controller = null;
     try {
-        for (const chunk of chunks) {
+        for (const [index, chunk] of chunks.entries()) {
             for (let attempt = 0; ; attempt++) {
                 if (!connection || connection.closed) controller = new AbortController();
                 const deadline = setTimeout(() => controller.abort(new Error('Realtime speech timed out after five minutes')), 300000);
@@ -141,27 +143,31 @@ async function textToSpeech(text, opts = {}) {
                         connection = await Connection.open(key, model, voice, opts.instructions, controller.signal, prompt);
                     }
                     const buffers = [];
-                    await connection.speak(chunk.text, bytes => buffers.push(bytes));
+                    await connection.speak(chunk.text, bytes => buffers.push(bytes), {stats, segment: index + 1});
                     parts.push(Buffer.concat(buffers));
                     break;
                 } catch (error) {
-                    // Discard any partial/repeated response; keep successfully completed paragraphs.
+                    // Discard any partial/repeated response; keep successfully completed segments.
                     controller.abort();
                     connection?.close();
                     connection = null;
                     if (attempt >= 2) {
                         throw new Error(('Realtime speech failed: ' + (error?.message || String(error))).split(key).join('[redacted]'));
                     }
+                    console.warn('Realtime narration retry ' + (attempt + 1) + '/2: ' +
+                        (error?.message || String(error)).split(key).join('[redacted]'));
                     await delay((attempt + 1) * 1000);
                 } finally {
                     clearTimeout(deadline);
                 }
             }
         }
+        outcome = 'completed';
         return parts;
     } finally {
         connection?.close();
         controller?.abort();
+        stats.logSummary(outcome);
     }
 }
 

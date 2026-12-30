@@ -2,7 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
-const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
+const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
+    checkVideoEncoder, renderTitleCard, publishVideo} = require('./video');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -103,7 +105,13 @@ function pathForStory(baseDir, slug) {
         zipFile: path.join(audioDir, slug + '.zip'),
         playlistFile: path.join(audioDir, slug + '.m3u'),
         epubFile: path.join(storyDir, slug + '.epub'),
-        epubArtworkCache: path.join(storyDir, '.epub-artwork.json')
+        epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
+        videoFile: path.join(storyDir, slug + '.mp4'),
+        videoCache: path.join(storyDir, '.video-sources.json'),
+        videoIntroAudio: path.join(storyDir, '.video-intro.pcm'),
+        videoIntroCache: path.join(storyDir, '.video-intro.json'),
+        videoTitleCard: path.join(storyDir, '.video-title-card.jpg'),
+        videoTitleCardCache: path.join(storyDir, '.video-title-card.json')
     };
 }
 
@@ -233,6 +241,7 @@ function normalizeStoryConfig(raw, serverConfig) {
     const config = raw || {};
     return {
         title: config.title,
+        subtitle: config.subtitle,
         description: typeof config.description === 'string' ? config.description : '',
         storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',
         ...BookOutline.readConcept(config),
@@ -505,7 +514,8 @@ async function ensureAudio(index, slug, paths, outline, config) {
         if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
         const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
         logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-        const buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice, instructions: config.ttsInstructions});
+        const buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice,
+            instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
         const cover = await fileExists(paths.cover) ? paths.cover : null;
         await publishMp3(file, buffers, index, config, cover);
         logInfo('Finished audio for chapter ' + index + ' of story ' + slug);
@@ -1180,6 +1190,197 @@ async function serveChapterImageGeneration(slug, serverConfig, method, chapterIn
     return buildPendingImage();
 }
 
+// Serialize video rendering across stories; requests for the same story
+// share its in-flight job, just like audio/ZIP generation.
+let videoQueue = Promise.resolve();
+
+async function collectVideoSources(paths, outline, config, slug) {
+    const intro = bookIntro(outline, config, slug);
+    const introKey = introNarrationKey(intro, config);
+    const coverVersion = await getImageVersion(paths.cover);
+    const chapters = await Promise.all(outline.chapters.map(async (_, i) => {
+        const image = paths.chapterImage(i + 1);
+        const audio = paths.audioFile(i + 1);
+        const [imageVersion, audioVersion] = await Promise.all([getImageVersion(image), getImageVersion(audio)]);
+        return {image, audio, imageVersion, audioVersion};
+    }));
+    return {
+        chapters,
+        intro: {...intro, image: paths.cover, audio: paths.videoIntroAudio},
+        introKey,
+        coverVersion,
+        missingImages: chapters.flatMap((chapter, i) => chapter.imageVersion ? [] : [i + 1]),
+        missingAudio: chapters.flatMap((chapter, i) => chapter.audioVersion ? [] : [i + 1]),
+        signature: JSON.stringify({format: VIDEO_FORMAT_VERSION, outline: await getImageVersion(paths.outline),
+            cover: coverVersion, intro: introKey, sources: chapters.map(({imageVersion, audioVersion}) => [imageVersion, audioVersion])})
+    };
+}
+
+async function videoIsCurrent(paths, sources) {
+    if (!sources.coverVersion || sources.missingImages.length || sources.missingAudio.length ||
+        !await fileExists(paths.videoFile)) return false;
+    const previous = await fs.promises.readFile(paths.videoCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    return previous === sources.signature;
+}
+
+function requireVideoImages(sources) {
+    if (sources.missingImages.length) {
+        const error = new Error('Generate the illustrations for chapters ' + sources.missingImages.join(', ') + ' first.');
+        error.code = 'VIDEO_IMAGES_MISSING';
+        throw error;
+    }
+}
+
+async function ensureVideoIntro(slug, paths, config, sources) {
+    const previous = await fs.promises.readFile(paths.videoIntroCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    const version = await getImageVersion(paths.videoIntroAudio);
+    if (version && previous === JSON.stringify({key: sources.introKey, version})) return;
+    logInfo('Generating video introduction for ' + slug);
+    const buffers = await textToSpeech(sources.intro.text, {model: config.ttsModel, voice: config.voice,
+        instructions: config.ttsInstructions, label: slug + ' video introduction'});
+    await writeFileAtomic(paths.videoIntroAudio, Buffer.concat(buffers));
+    await writeFileAtomic(paths.videoIntroCache, JSON.stringify({
+        key: sources.introKey, version: await getImageVersion(paths.videoIntroAudio)
+    }), 'utf8');
+}
+
+async function currentVideoTitleCard(paths, intro, coverVersion, config) {
+    if (!coverVersion) return null;
+    const key = titleCardCacheKey(intro, coverVersion, config);
+    const previous = await fs.promises.readFile(paths.videoTitleCardCache, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    const version = await getImageVersion(paths.videoTitleCard);
+    return version && previous === JSON.stringify({key, version}) ? paths.videoTitleCard : null;
+}
+
+async function ensureVideoTitleCard(slug, paths, config, sources) {
+    // The story page and video request can arrive concurrently.
+    await generateOnce('video-title-card:' + paths.base, async () => {
+        const cached = await currentVideoTitleCard(paths, sources.intro, sources.coverVersion, config);
+        if (cached) return cached;
+        const key = titleCardCacheKey(sources.intro, sources.coverVersion, config);
+        if (await getImageVersion(paths.cover) !== sources.coverVersion)
+            throw new Error('Book cover changed during title card preparation; retry');
+        if (await canRenderImageCaption()) {
+            await renderTitleCard(paths.videoTitleCard, paths.cover, sources.intro.title, sources.intro.subtitle);
+        } else {
+            logInfo('FFmpeg drawtext unavailable; generating video title card with OpenAI for ' + slug);
+            const cover = await fs.promises.readFile(paths.cover);
+            await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
+                {...config, imageSize: '1280x720'}, [cover]);
+        }
+        if (await getImageVersion(paths.cover) !== sources.coverVersion)
+            throw new Error('Book cover changed during title card generation; retry');
+        await writeFileAtomic(paths.videoTitleCardCache, JSON.stringify({
+            key, version: await getImageVersion(paths.videoTitleCard)
+        }), 'utf8');
+        return paths.videoTitleCard;
+    });
+    const card = await currentVideoTitleCard(paths, sources.intro, sources.coverVersion, config);
+    if (!card || await getImageVersion(paths.cover) !== sources.coverVersion)
+        throw new Error('Book title card changed during preparation; retry');
+    return card;
+}
+
+function backgroundGenerateVideoTitleCard(slug, paths, config, outline) {
+    (async () => {
+        if (!await fileExists(paths.cover)) await ensureCover(slug, paths, config, outline);
+        const coverVersion = await getImageVersion(paths.cover);
+        if (!coverVersion) return;
+        await ensureVideoTitleCard(slug, paths, config, {intro: bookIntro(outline, config, slug), coverVersion});
+    })().catch(error => logError('Video title card unavailable for story ' + slug, error));
+}
+
+function ensureStoryVideo(slug, paths, config) {
+    return generateOnce('video:' + paths.base, () => {
+        const job = videoQueue.then(async () => {
+            // Recheck after waiting for any other render. Reuse an up-to-date cache.
+            const outline = await loadOutline(paths);
+            if (!outline?.chapters?.length) throw new Error('Story outline is missing');
+            const initial = await collectVideoSources(paths, outline, config, slug);
+            requireVideoImages(initial);
+            if (await videoIsCurrent(paths, initial)) return;
+            logInfo('Preparing video for story ' + slug);
+            await checkVideoEncoder(paths.base);
+            if (!initial.coverVersion) await ensureCover(slug, paths, config, outline);
+            await ensureVideoIntro(slug, paths, config, initial);
+            for (let i = 1; i <= outline.chapters.length; i++) {
+                await ensureAudio(i, slug, paths, outline, config);
+                logInfo('Video audio ready for chapter ' + i + '/' + outline.chapters.length + ' of ' + slug);
+            }
+            const currentOutline = await loadOutline(paths);
+            if (JSON.stringify(currentOutline) !== JSON.stringify(outline))
+                throw new Error('Story outline changed during video preparation; retry');
+            const sources = await collectVideoSources(paths, currentOutline, config, slug);
+            requireVideoImages(sources);
+            if (sources.missingAudio.length || !sources.coverVersion) throw new Error('Video source media unavailable');
+            const titleCard = await ensureVideoTitleCard(slug, paths, config, sources);
+            logInfo('Rendering video introduction for ' + slug);
+            await publishVideo(paths.videoFile, sources.chapters, {
+                title: sources.intro.title,
+                intro: {...sources.intro, titleCard},
+                onProgress(completed, total) {
+                    logInfo(completed === total ? 'Combining chapter videos for ' + slug :
+                        'Rendering video chapter ' + (completed + 1) + '/' + total + ' of ' + slug);
+                },
+                async beforePublish() {
+                    const latestOutline = await loadOutline(paths);
+                    if (JSON.stringify(latestOutline) !== JSON.stringify(currentOutline))
+                        throw new Error('Story outline changed during video rendering; retry');
+                    const current = await collectVideoSources(paths, latestOutline, config, slug);
+                    if (current.signature !== sources.signature) throw new Error('Video source media changed during rendering; retry');
+                }
+            });
+            await writeFileAtomic(paths.videoCache, sources.signature, 'utf8');
+            logInfo('Finished video for story ' + slug);
+        });
+        // A failure must not block other stories from rendering.
+        videoQueue = job.catch(() => {});
+        return job;
+    });
+}
+
+async function serveStoryVideo(slug, serverConfig, method, range, response) {
+    const baseDir = serverConfig.storiesDir || STORIES_DIR;
+    const paths = pathForStory(baseDir, slug);
+    const raw = await loadStoryConfig(paths);
+    if (!raw) return buildMissing();
+    const outline = await loadOutline(paths);
+    if (!outline?.chapters?.length) return buildMissing();
+    const headers = {'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+        'Content-Disposition': 'inline; filename="' + slug + '.mp4"'};
+    const config = normalizeStoryConfig(raw, serverConfig);
+    config.slug = slug;
+    config.storiesDir = baseDir;
+    try {
+        const sources = await collectVideoSources(paths, outline, config, slug);
+        requireVideoImages(sources);
+        if (!await videoIsCurrent(paths, sources)) {
+            // HEAD must not trigger paid generation or claim a length for an outdated file.
+            if (method === 'HEAD') return {statusCode: 200, headers};
+            await ensureStoryVideo(slug, paths, config);
+        }
+        if (response && (response.destroyed || response.writableEnded)) return;
+        const result = await mediaResponse(paths.videoFile, method, range, 'video/mp4');
+        result.headers['Content-Disposition'] = headers['Content-Disposition'];
+        result.headers['Cache-Control'] = headers['Cache-Control'];
+        return result;
+    } catch (error) {
+        if (error.code === 'VIDEO_IMAGES_MISSING') return {statusCode: 409,
+            headers: {'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store'},
+            body: method === 'HEAD' ? undefined : error.message};
+        throw error;
+    }
+}
+
 async function serveZip(slug, serverConfig) {
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
     const paths = pathForStory(baseDir, slug);
@@ -1228,6 +1429,24 @@ async function serveCoverImage(slug, serverConfig, method) {
         backgroundGenerateCover(slug, paths, normalizeStoryConfig(storyConfRaw, serverConfig), outline);
     }
     return buildPendingImage();
+}
+
+// The story list requests only stored artwork. Never start a paid job here,
+// and keep cover.jpg (including its regeneration controls) unchanged.
+async function serveListCover(slug, serverConfig, method) {
+    const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
+    const raw = await loadStoryConfig(paths);
+    if (!raw) return buildMissing();
+    const coverVersion = await getImageVersion(paths.cover);
+    if (!coverVersion) return buildMissing();
+    const outline = await loadOutline(paths);
+    const config = normalizeStoryConfig(raw, serverConfig);
+    const modified = await currentVideoTitleCard(paths, bookIntro(outline || {}, config, slug), coverVersion, config);
+    const buffer = await fs.promises.readFile(modified || paths.cover);
+    const response = buildImageResponse(buffer);
+    response.headers['Cache-Control'] = 'no-cache';
+    if (method === 'HEAD') response.body = undefined;
+    return response;
 }
 
 async function getImageVersion(file) {
@@ -1745,7 +1964,8 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
         (hasOutline ?
             '<a class="story-link" href="' + storyPath + '/feed.rss">RSS feed</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
-            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' : '') +
+            '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' +
+            (chapterSection ? '<a class="story-link" href="' + storyPath + '/' + safeSlug + '.mp4" target="_blank" rel="noopener">Play video (MP4)</a>' : '') : '') +
         '</div>' +
         (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
         (storyIdea && outline?.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +
@@ -1997,7 +2217,7 @@ function buildStoryListHtml(stories) {
     const cards = stories.map(story => {
         const url = '/stories/' + xmlEscape(story.slug);
         // Request only saved covers. A request for missing artwork can start generation.
-        const cover = story.coverReady ? '<img loading="lazy" decoding="async" alt="" src="' + url + '/cover.jpg">' : '';
+        const cover = story.coverReady ? '<img loading="lazy" decoding="async" alt="" src="' + url + '/list-cover.jpg">' : '';
         return '<article class="library-card"><a class="library-book" href="' + url + '/index.html">' +
             '<div class="library-jacket' + (cover ? '' : ' library-jacket-empty') + '">' + cover + '</div>' +
             '<div class="library-copy"><h2>' + xmlEscape(story.title) + '</h2>' +
@@ -2046,9 +2266,10 @@ async function serveStoryIndex(slug, serverConfig) {
             ensureCharacterSheets(slug, paths, storyConfig, outline, characters).catch(error => {
                 logError('Character sheets unavailable for story ' + slug, error);
             });
-        } else {
-            backgroundGenerateCover(slug, paths, storyConfig, outline);
         }
+        // Keep showing the title-less cover here. The library uses the
+        // separately generated title card as soon as it is ready.
+        backgroundGenerateVideoTitleCard(slug, paths, storyConfig, outline);
     }
     const characterPreviews = await Promise.all(characters.map(async (character, index) => {
         const number = index + 1;
@@ -2254,7 +2475,9 @@ module.exports = {
     servePlaylist,
     serveZip,
     serveEpub,
+    serveStoryVideo,
     serveCoverImage,
+    serveListCover,
     serveCoverGeneration,
     serveCharacterSheet,
     serveCharacterSheetGeneration,

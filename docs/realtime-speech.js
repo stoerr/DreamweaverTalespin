@@ -3,6 +3,7 @@
 // All WebSocket requests use the short-lived secret and contain text only.
 (() => {
     const SAMPLE_RATE = 24000;
+    const MIN_TEXT_LENGTH = 500;
     const MAX_TEXT_LENGTH = 1000;
     const TIMEOUT_MS = 120000;
     let narrationPrompt = null;
@@ -19,61 +20,233 @@
 
     function splitText(text, start = 0) {
         const chunks = [];
-        // Never put multiple paragraphs in the same model response: a repeated
-        // line in a dialogue is an independent occurrence, not a pattern to continue.
-        const separators = /\r?\n(?:\s*\r?\n)+/g;
-        separators.lastIndex = start;
-        let match;
-        function appendParagraph(limit) {
-            while (start < limit) {
-                let end = Math.min(start + MAX_TEXT_LENGTH, limit);
-                if (end < limit) {
-                    const window = text.slice(start, end);
-                    for (const pattern of [/[.!?…]["”’»)]*\s+/gu, /\n/g, /\s+/g]) {
-                        let boundary = 0;
-                        for (const match of window.matchAll(pattern)) boundary = match.index + match[0].length;
-                        if (boundary >= MAX_TEXT_LENGTH / 2) {
-                            end = start + boundary;
-                            break;
-                        }
+        while (start < text.length) {
+            const remaining = text.length - start;
+            let end = text.length;
+            if (remaining > MAX_TEXT_LENGTH) {
+                // Leave at least 500 characters for the next chunk whenever
+                // possible, rather than producing a tiny final fragment.
+                const minimum = start + MIN_TEXT_LENGTH;
+                const maximum = Math.min(start + MAX_TEXT_LENGTH, text.length - MIN_TEXT_LENGTH);
+                end = maximum;
+                const window = text.slice(start, maximum + 1);
+                // Cut after a paragraph first, then a sentence, a word, or
+                // finally a character. Preserve original text and offsets.
+                for (const pattern of [/\r?\n(?:[ \t]*\r?\n)+/gu, /[.!?…]+["”’»)]*\s+/gu, /\s+/gu]) {
+                    let boundary = 0;
+                    for (const match of window.matchAll(pattern)) {
+                        const candidate = start + match.index + match[0].length;
+                        if (candidate >= minimum && candidate <= maximum) boundary = candidate;
                     }
-                    if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+                    if (boundary) {
+                        end = boundary;
+                        break;
+                    }
                 }
-                const value = text.slice(start, end);
-                if (value.trim()) chunks.push({start, end, text: value});
-                start = end;
+                // Do not divide a Unicode surrogate pair.
+                if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) {
+                    end = end - 1 >= minimum ? end - 1 : end + 1 <= maximum ? end + 1 : end - 1;
+                }
             }
+            const value = text.slice(start, end);
+            if (value.trim()) chunks.push({start, end, text: value});
+            start = end;
         }
-        while ((match = separators.exec(text)) !== null) {
-            appendParagraph(match.index);
-            start = match.index + match[0].length;
-        }
-        appendParagraph(text.length);
         return chunks;
     }
 
-    // Ignore punctuation, casing and spacing differences in the model's audio
-    // transcript. Do not require verbatim text (e.g. spoken numbers may expand).
+    // Audio transcripts may differ in casing, punctuation or spacing even
+    // when the narration is correct. Compare the normalized lexical content.
     function comparableText(text) {
         return text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
     }
 
-    function checkTranscript(pending) {
-        const expected = pending.expected;
-        const spoken = comparableText(Array.from(pending.transcripts.values()).join(' '));
-        if (!expected) return;
-        // Exact repetition of the FULL input is unambiguously extra, even when
-        // there are intentional repeated words or lines inside the source.
-        if (spoken.startsWith(expected + expected) ||
-            spoken.length > Math.max(expected.length * 2, expected.length + 24)) {
-            throw new Error('Realtime narration repeated or exceeded the requested text');
+    function narrationLog(message, warning = false) {
+        if (typeof globalThis.logActivity === 'function') globalThis.logActivity(message);
+        else if (warning) console.warn(message);
+        else console.info(message);
+    }
+
+    function shortText(text) {
+        return text.length <= 80 ? text : text.slice(0, 38) + '...' + text.slice(-39);
+    }
+
+    // Map normalized character spans back to the original, readable text.
+    function excerpt(text, normalized, start, end) {
+        if (start === end) return '';
+        const offsets = [], ends = [];
+        let mapped = '';
+        for (const match of text.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
+            const value = comparableText(match[0]);
+            mapped += value;
+            for (let i = 0; i < value.length; i++) {
+                offsets.push(match.index);
+                ends.push(match.index + match[0].length);
+            }
         }
+        return shortText(mapped === normalized ? text.slice(offsets[start], ends[end - 1]) : normalized.slice(start, end));
+    }
+
+    class NarrationStats {
+        constructor(label, segments) {
+            Object.assign(this, {label, segments, attempts: 0, completed: 0, retries: 0,
+                differences: 0, repetitionDifferences: 0, repetitionAttempts: 0, rejected: 0, cancelled: 0});
+            this.seen = new Set();
+        }
+        begin(segment) {
+            this.attempts++;
+            if (this.seen.has(segment)) this.retries++;
+            this.seen.add(segment);
+        }
+        difference(segment, diff, firstRepetition) {
+            this.differences++;
+            if (diff.kind === 'suspected repetition') this.repetitionDifferences++;
+            if (firstRepetition) this.repetitionAttempts++;
+            narrationLog('Realtime transcript difference [' + this.label + ', segment ' + segment + ']: ' +
+                JSON.stringify(diff), true);
+        }
+        logSummary(outcome) {
+            const {label, segments, attempts, completed, retries, differences, repetitionDifferences, repetitionAttempts, rejected, cancelled} = this;
+            narrationLog('Realtime narration statistics: ' + JSON.stringify({label, outcome, segments, attempts,
+                completed, unsuccessfulAttempts: attempts - completed, retries, differences,
+                suspectedRepetitionAttempts: repetitionAttempts, suspectedRepetitionDifferences: repetitionDifferences,
+                validationRejections: rejected, responseCancels: cancelled}));
+        }
+    }
+
+    class NarrationValidationError extends Error {
+        constructor(message) {
+            super(message);
+            this.name = 'NarrationValidationError';
+        }
+    }
+
+    // Incremental Levenshtein distance against any prefix of the expected
+    // text, then the whole text on completion. Keep the bounded segment's DP
+    // rows for tracing individual differences back to their sources.
+    class TranscriptValidator {
+        constructor(text, onDifference = () => {}) {
+            this.source = text;
+            this.expected = comparableText(text);
+            this.onDifference = onDifference;
+            this.logged = new Set();
+            this.repetition = false;
+            this.reset();
+        }
+
+        reset() {
+            this.processed = '';
+            this.row = Uint16Array.from({length: this.expected.length + 1}, (_, i) => i);
+            this.rows = [this.row];
+        }
+
+        report(expectedStart, expectedEnd, spokenStart, spokenEnd, spoken, transcript, forceRepetition = false) {
+            const inserted = spoken.slice(spokenStart, spokenEnd);
+            const repetition = forceRepetition || (expectedStart === expectedEnd && inserted.length >= 8 &&
+                spoken.slice(0, spokenStart).includes(inserted));
+            const diff = {kind: repetition ? 'suspected repetition' : expectedStart === expectedEnd ? 'extra' :
+                spokenStart === spokenEnd ? 'omitted' : 'changed', expectedOffset: expectedStart,
+                spokenOffset: spokenStart, expected: excerpt(this.source, this.expected, expectedStart, expectedEnd),
+                spoken: excerpt(transcript, comparableText(transcript), spokenStart, spokenEnd)};
+            const key = JSON.stringify(diff);
+            if (this.logged.has(key)) return;
+            this.logged.add(key);
+            const firstRepetition = repetition && !this.repetition;
+            if (repetition) this.repetition = true;
+            this.onDifference(diff, firstRepetition);
+        }
+
+        reportDifferences(spoken, transcript, prefixEnd) {
+            // Trace one minimum-edit alignment; group adjacent edits. Only
+            // report edits within the spoken prefix unless this is the final check.
+            let i = spoken.length, j = prefixEnd, end = null;
+            const spans = [];
+            const flush = () => {
+                if (end) spans.push([j, end.j, i, end.i]);
+                end = null;
+            };
+            while (i || j) {
+                if (i && j && spoken[i - 1] === this.expected[j - 1] &&
+                    this.rows[i][j] === this.rows[i - 1][j - 1]) {
+                    flush();
+                    i--; j--;
+                    continue;
+                }
+                if (!end) end = {i, j};
+                if (i && j && this.rows[i][j] === this.rows[i - 1][j - 1] + 1) { i--; j--; }
+                else if (i && this.rows[i][j] === this.rows[i - 1][j] + 1) i--;
+                else j--;
+            }
+            flush();
+            for (const span of spans.reverse()) this.report(...span, spoken, transcript);
+        }
+
+        check(transcript, final = false) {
+            const normalized = comparableText(transcript);
+            const expected = this.expected;
+            // Do not permit a long tail after the intended text, even if the
+            // model has repeated a legitimate phrase from elsewhere in it.
+            const partialLimit = Math.min(24, Math.max(8, Math.ceil(normalized.length * 0.08)));
+            const fullRepeat = expected.length > 0 && normalized.startsWith(expected + expected);
+            const overlong = normalized.length > expected.length + partialLimit;
+            if (fullRepeat) {
+                this.report(expected.length, expected.length, expected.length, normalized.length, normalized, transcript, true);
+            }
+            // Bound the alignment work even if a single event contains excessive text.
+            const spoken = normalized.slice(0, expected.length + partialLimit + 1);
+            // Transcript.done can correct earlier delta text. Rebuild only
+            // when the normalized prefix actually changed.
+            if (!spoken.startsWith(this.processed)) this.reset();
+            for (let i = this.processed.length; i < spoken.length; i++) {
+                const next = new Uint16Array(this.row.length);
+                next[0] = i + 1;
+                for (let j = 1; j <= expected.length; j++) {
+                    next[j] = Math.min(this.row[j] + 1, next[j - 1] + 1,
+                        this.row[j - 1] + (spoken[i] === expected[j - 1] ? 0 : 1));
+                }
+                this.rows.push(next);
+                this.row = next;
+            }
+            this.processed = spoken;
+            let prefixEnd = expected.length;
+            if (!final) {
+                for (let j = 0; j <= expected.length; j++) {
+                    if (this.row[j] < this.row[prefixEnd] || (this.row[j] === this.row[prefixEnd] &&
+                        Math.abs(j - spoken.length) < Math.abs(prefixEnd - spoken.length))) prefixEnd = j;
+                }
+            }
+            const distance = this.row[prefixEnd];
+            if (distance && !fullRepeat) this.reportDifferences(spoken, transcript, prefixEnd);
+            if (overlong || fullRepeat) {
+                if (!fullRepeat && normalized.length > spoken.length)
+                    this.report(expected.length, expected.length, spoken.length, normalized.length, normalized, transcript);
+                throw new NarrationValidationError('Repeated or extra narration (' + normalized.length +
+                    ' normalized characters; expected ' + expected.length + ')');
+            }
+            // The final comparison also catches omissions and premature stops.
+            // Short text has no typo allowance; for long text tolerate small
+            // transcript transcription differences, not substantial deviations.
+            const limit = final ? Math.min(24, Math.floor(expected.length * 0.06)) : partialLimit;
+            if ((final && expected && !spoken) || distance > limit) {
+                throw new NarrationValidationError((final ? 'Final transcript differs from source' :
+                    'Transcript deviates from source during generation') + ' (edit distance ' +
+                    distance + ', allowed ' + limit + '; ' + spoken.length + '/' + expected.length +
+                    ' normalized characters)');
+            }
+        }
+    }
+
+    function checkTranscript(pending, final = false) {
+        const spoken = [...pending.transcripts.entries()]
+            .sort(([a], [b]) => a.localeCompare(b, undefined, {numeric: true}))
+            .map(([, text]) => text).join(' ');
+        pending.validator.check(spoken, final);
     }
 
     // Generous limit to allow dramatic delivery, but bound continuous audio
     // even if transcript events are missing or never advance.
     function audioLimitSeconds(text) {
-        return Math.max(12, 10 + Array.from(text.trim()).length * 0.4);
+        return Math.max(12, 10 + Array.from(text.trim()).length * 0.25);
     }
 
     async function createSecret(apiKey, model, signal) {
@@ -153,7 +326,8 @@
                         case 'response.output_audio_transcript.done': {
                             const pending = this.pending;
                             if (!pending || (pending.responseId && event.response_id !== pending.responseId)) break;
-                            const key = event.item_id + ':' + event.content_index;
+                            if (!pending.responseId && event.response_id) pending.responseId = event.response_id;
+                            const key = (event.output_index ?? 0) + ':' + event.content_index;
                             if (event.type.endsWith('.done')) {
                                 if (typeof event.transcript === 'string') pending.transcripts.set(key, event.transcript);
                             } else if (typeof event.delta === 'string') {
@@ -164,32 +338,35 @@
                         }
                         case 'response.output_audio.delta': {
                             if (!this.pending || (this.pending.responseId && event.response_id !== this.pending.responseId)) break;
+                            if (!this.pending.responseId && event.response_id) this.pending.responseId = event.response_id;
                             const bytes = Uint8Array.from(atob(event.delta), char => char.charCodeAt(0));
                             this.pending.bytes += bytes.length;
-                            if (this.pending.bytes > this.pending.maxBytes) throw new Error('Realtime narration exceeded the audio duration limit');
+                            if (this.pending.bytes > this.pending.maxBytes) throw new NarrationValidationError('Realtime narration exceeded the audio duration limit');
                             this.resetTimeout();
                             this.pending.onAudio(bytes);
                             break;
                         }
                         case 'response.done': {
                             if (!this.pending || (this.pending.responseId && event.response?.id !== this.pending.responseId)) break;
+                            this.pending.responseDone = true;
                             if (event.response?.status !== 'completed') {
                                 throw new Error('Realtime response did not complete: ' + JSON.stringify(event.response?.status_details || event.response?.status));
                             }
                             if (!this.pending.bytes || this.pending.bytes % 2 !== 0) throw new Error('No valid PCM audio was produced');
                             // The final response also carries transcripts, even if a delta was missed.
-                            for (const item of event.response?.output || []) {
+                            for (const [outputIndex, item] of (event.response?.output || []).entries()) {
                                 for (const [index, content] of (item.content || []).entries()) {
-                                    if (typeof content.transcript === 'string') {
-                                        this.pending.transcripts.set(item.id + ':' + index, content.transcript);
+                                    if (typeof content.transcript === 'string' && content.transcript) {
+                                        this.pending.transcripts.set(outputIndex + ':' + index, content.transcript);
                                     }
                                 }
                             }
-                            checkTranscript(this.pending);
+                            checkTranscript(this.pending, true);
                             clearTimeout(this.timer);
                             clearTimeout(this.responseTimer);
                             const pending = this.pending;
                             this.pending = null;
+                            if (pending.stats) pending.stats.completed++;
                             pending.resolve();
                             break;
                         }
@@ -216,14 +393,19 @@
             this.socket.send(JSON.stringify(event));
         }
 
-        async speak(text, onAudio) {
+        async speak(text, onAudio, {stats, segment} = {}) {
             await this.ready;
             if (this.closed) throw new Error('Realtime connection closed');
             if (this.pending) throw new Error('Realtime response already in progress');
             return new Promise((resolve, reject) => {
                 const maxSeconds = audioLimitSeconds(text);
-                this.pending = {resolve, reject, onAudio, bytes: 0, expected: comparableText(text),
-                    transcripts: new Map(), responseId: null, maxBytes: maxSeconds * SAMPLE_RATE * 2};
+                stats?.begin(segment);
+                const validator = new TranscriptValidator(text, (diff, firstRepetition) => {
+                    if (stats) stats.difference(segment, diff, firstRepetition);
+                    else narrationLog('Realtime transcript difference: ' + JSON.stringify(diff), true);
+                });
+                this.pending = {resolve, reject, onAudio, bytes: 0, validator, stats,
+                    transcripts: new Map(), responseId: null, responseDone: false, maxBytes: maxSeconds * SAMPLE_RATE * 2};
                 this.resetTimeout();
                 // Unlike the idle timeout, this deadline cannot be extended by deltas.
                 this.responseTimer = setTimeout(() => this.close(new Error('Realtime narration exceeded the response deadline')),
@@ -246,6 +428,25 @@
         close(error = new DOMException('Realtime speech cancelled', 'AbortError')) {
             if (this.closed) return;
             this.closed = true;
+            const pending = this.pending;
+            // conversation:none needs an explicit response ID; cancelling the
+            // default conversation would not stop this out-of-band response.
+            let cancelled = false;
+            if (pending?.responseId && !pending.responseDone && this.socket.readyState === 1) {
+                try {
+                    this.send({type: 'response.cancel', response_id: pending.responseId});
+                    cancelled = true;
+                } catch { /* closing the transport still stops the response */ }
+            }
+            if (cancelled && pending?.stats) pending.stats.cancelled++;
+            if (error instanceof NarrationValidationError) {
+                if (pending?.stats) pending.stats.rejected++;
+                const message = 'Realtime narration rejected: ' + error.message +
+                    (cancelled ? ' (response.cancel sent)' : ' (response already finished or transport closed)') +
+                    (pending?.responseId ? ' [' + pending.responseId + ']' : '');
+                if (typeof globalThis.logActivity === 'function') globalThis.logActivity('⚠️ ' + message);
+                else console.warn(message);
+            }
             clearTimeout(this.timer);
             clearTimeout(this.responseTimer);
             this.signal.removeEventListener('abort', this.onAbort);
@@ -439,7 +640,7 @@
         return new Blob([header, ...buffers], {type: 'audio/wav'});
     }
 
-    const api = {Connection, PCMPlayer, MediaElementPlayer, splitText, wavBlob, SAMPLE_RATE};
+    const api = {Connection, PCMPlayer, MediaElementPlayer, splitText, wavBlob, SAMPLE_RATE, TranscriptValidator, NarrationStats};
     if (typeof module === 'object' && module.exports) module.exports = api;
     else window.RealtimeSpeech = api;
 })();

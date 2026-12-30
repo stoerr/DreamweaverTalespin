@@ -51,8 +51,19 @@ background.
   user by `prompt`. It should not be shown in the UI.
 - Log outgoing OpenAI API requests in the Activity Log (including Realtime WebSocket events). Preserve the JSON structure
   but shorten string values longer than 80 characters in the middle with `...`. Do not log credentials or change the request.
-- For Realtime narration, synthesize one paragraph at a time (splitting long paragraphs if necessary), buffer and check
-  each response for excess repetition/duration before playback, and limit retries. Do not remove intentional repeated text.
+- For Realtime narration, synthesize independent 500–1000 character segments (shorter only when unavoidable), preferring
+  paragraph boundaries, then sentence, then word boundaries. Preserve the original text and offsets. Always use
+  `conversation: none` and instruct the model to repeat the supplied text exactly once without additions or omissions.
+  Compare each incoming output-audio-transcript delta against the original text prefix; cancel a clearly divergent or
+  repetitive response with `response.cancel` and its response ID, log the rejection, and discard its buffered audio.
+  Validate the complete transcript for omissions and deviations before playback or storage, and limit retries.
+  Log each newly observed normalized transcript difference immediately, with source and spoken excerpts (maximum 80
+  characters each). At the end of chapter narration, including interruption/failure, log counts of generation
+  attempts, completed responses, retries, differences, suspected repetition attempts, validation rejections and cancels.
+  Do not remove intentional repeated text. Before encoding server-generated chapter MP3s, treat a continuous second as a break when every normalized PCM sample
+  differs from its centered 100 ms moving average by at most 0.05. Shorten uninterrupted breaks longer than two
+  seconds to two seconds, including across segment boundaries.
+  Log the original offset, duration and amount removed; keep existing MP3s untouched.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

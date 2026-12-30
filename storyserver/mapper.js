@@ -5,6 +5,7 @@ const {serveLogs} = require('./logs');
 const {
     logError, serveOutline, serveChapterMarkdown, serveChapterAudio, serveFeed, serveStoryIndex, serveChapterHtml,
     serveChapterImage, serveChapterImageGeneration, serveStoryList, servePlaylist, serveZip, serveEpub, serveCoverImage,
+    serveStoryVideo, serveListCover,
     serveCoverGeneration, serveCharacterSheet, serveCharacterSheetGeneration, MAX_IMAGE_CHANGES, exportStoryForSpa, importStoryFromExport
 } = require('./storygen');
 
@@ -274,6 +275,9 @@ async function handleRequest(req, res, serverConfig) {
             return;
         }
 
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 3 && parts[2] === slug + '.mp4') {
+            return sendResponse(res, await serveStoryVideo(slug, serverConfig, method, req.headers.range, res));
+        }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'audio') {
             const match = /^(\d+)\.mp3$/.exec(parts[3]);
             if (match) {
@@ -282,6 +286,9 @@ async function handleRequest(req, res, serverConfig) {
                 const result = await serveChapterAudio(slug, index, serverConfig, method, req.headers.range, res);
                 return sendResponse(res, result);
             }
+        }
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 3 && parts[2] === 'list-cover.jpg') {
+            return sendResponse(res, await serveListCover(slug, serverConfig, method));
         }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 3 && parts[2] === 'cover.jpg') {
             const result = await serveCoverImage(slug, serverConfig, method);

@@ -3784,6 +3784,8 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
     if (session.signal.aborted) abortTransport();
     let pending = null;
     const collected = captureForDownload ? [] : null;
+    const stats = new window.RealtimeSpeech.NarrationStats('chapter ' + (chapterIdx + 1), chunks.length);
+    let outcome = 'interrupted';
 
     function closeTransport() {
         transport.abort();
@@ -3811,7 +3813,7 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
                 await connection.speak(chunk.text, bytes => {
                     if (!session.isCurrent()) return;
                     part.buffers.push(bytes);
-                });
+                }, {stats, segment: chunks.indexOf(chunk) + 1});
                 return {buffers: part.buffers};
             } catch (error) {
                 return {error};
@@ -3929,8 +3931,10 @@ async function playRealtimeChunks(session, chapterIdx, chunks, voice, instructio
         }
         session.check();
         if (collected?.length) prepareChapterAudioDownload(chapterIdx, collected);
+        outcome = 'completed';
     } finally {
         closeTransport();
+        stats.logSummary(outcome);
         session.signal.removeEventListener('abort', abortTransport);
     }
 }
