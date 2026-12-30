@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const {randomBytes} = require('crypto');
-const {callChatCompletions, textToSpeech, generateImage} = require('./openai');
+const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {playlist, audioResponse, runTool, canRenderImageCaption, publishImage, publishMp3} = require('./media');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
@@ -9,8 +9,6 @@ const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json'
 
 const DEFAULT_CHAT_MODEL = 'gpt-5.1';
 const DEFAULT_TEMPERATURE = 1;
-const DEFAULT_TTS_MODEL = 'tts-1';
-const DEFAULT_VOICE = 'alloy';
 const DEFAULT_IMAGE_MODEL = 'gpt-image-2.5-flare';
 const DEFAULT_IMAGE_QUALITY = 'low';
 // Smallest exact 16:9 size accepted by GPT Image 2: both edges are multiples of 16,
@@ -244,8 +242,8 @@ function normalizeStoryConfig(raw, serverConfig) {
         temperature: config.temperature !== undefined ? config.temperature : (serverConfig.temperature !== undefined ? serverConfig.temperature : DEFAULT_TEMPERATURE),
         outlinePrompt: config.outlinePrompt || serverConfig.outlinePrompt || DEFAULT_OUTLINE_PROMPT,
         chapterPrompt: config.chapterPrompt || serverConfig.chapterPrompt || DEFAULT_CHAPTER_PROMPT,
-        ttsModel: config.ttsModel || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
-        voice: config.voice || serverConfig.voice || DEFAULT_VOICE,
+        ttsModel: normalizeSpeechModel(config.ttsModel || serverConfig.ttsModel || DEFAULT_TTS_MODEL),
+        voice: normalizeSpeechVoice(config.voice || serverConfig.voice || DEFAULT_VOICE),
         imageModel: config.imageModel || serverConfig.imageModel || DEFAULT_IMAGE_MODEL,
         imageQuality: config.imageQuality || serverConfig.imageQuality || DEFAULT_IMAGE_QUALITY,
         imageSize: config.imageSize || serverConfig.imageSize || DEFAULT_IMAGE_SIZE,
@@ -441,49 +439,6 @@ async function collectEnclosureLengths(outline, paths) {
     return lengths;
 }
 
-function chunkTextForTts(text, limit) {
-    const maxLen = limit || 4000;
-    const paragraphs = text.split(/\n\s*\n/);
-    const chunks = [];
-    let current = '';
-    function pushCurrent() {
-        if (current.trim()) chunks.push(current.trim());
-        current = '';
-    }
-    for (var i = 0; i < paragraphs.length; i++) {
-        var p = paragraphs[i].trim();
-        if (!p) continue;
-        if (p.length > maxLen) {
-            // split large paragraph by sentences
-            var sentences = p.split(/(?<=[.!?])\s+/);
-            for (var s = 0; s < sentences.length; s++) {
-                var sentence = sentences[s];
-                if (sentence.length > maxLen) {
-                    pushCurrent();
-                    for (const char of sentence) {
-                        if (current.length + char.length > maxLen) pushCurrent();
-                        current += char;
-                    }
-                    continue;
-                }
-                if ((current + ' ' + sentence).trim().length > maxLen) {
-                    pushCurrent();
-                    current = sentence;
-                } else {
-                    current = (current ? current + ' ' : '') + sentence;
-                }
-            }
-            continue;
-        }
-        if ((current + '\n\n' + p).trim().length > maxLen) {
-            pushCurrent();
-        }
-        current = current ? current + '\n\n' + p : p;
-    }
-    pushCurrent();
-    return chunks;
-}
-
 async function loadStoryConfig(paths) {
     const exists = await fileExists(paths.config);
     if (!exists) return null;
@@ -549,11 +504,8 @@ async function ensureAudio(index, slug, paths, outline, config) {
         if (!await fileExists(paths.cover)) backgroundGenerateCover(slug, paths, config, outline);
         if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
         const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
-        const buffers = [];
         logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-        for (const part of chunkTextForTts(chapter, 4000)) {
-            buffers.push(await textToSpeech(part, {model: config.ttsModel, voice: config.voice, instructions: config.ttsInstructions}));
-        }
+        const buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice, instructions: config.ttsInstructions});
         const cover = await fileExists(paths.cover) ? paths.cover : null;
         await publishMp3(file, buffers, index, config, cover);
         logInfo('Finished audio for chapter ' + index + ' of story ' + slug);
@@ -2234,10 +2186,8 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         })
     };
 
-    // The SPA can use browser speech or Realtime, but the server generates
-    // downloadable speech through the Audio Speech API. Use server defaults in that case.
-    const useServerSpeech = typeof settings.openaiTTSModel !== 'string' || !settings.openaiTTSModel || settings.openaiTTSModel === 'browser-voice'
-        || settings.openaiTTSModel.startsWith('gpt-realtime');
+    // Honor the SPA's speech settings (migrating retired models); browser voices cannot run on the server.
+    const useServerSpeech = typeof settings.openaiTTSModel !== 'string' || !settings.openaiTTSModel || settings.openaiTTSModel === 'browser-voice';
     const config = {
         title: outline.title,
         language: settings.language || null,
@@ -2246,8 +2196,8 @@ async function importStoryFromExport(slug, payload, serverConfig) {
         temperature: Number.isFinite(settings.temperature) ? settings.temperature : (serverConfig.temperature ?? DEFAULT_TEMPERATURE),
         outlinePrompt: settings.outlineSystemPrompt || serverConfig.outlinePrompt || DEFAULT_OUTLINE_PROMPT,
         chapterPrompt: settings.chapterSystemPrompt || serverConfig.chapterPrompt || DEFAULT_CHAPTER_PROMPT,
-        ttsModel: (!useServerSpeech && settings.openaiTTSModel) || serverConfig.ttsModel || DEFAULT_TTS_MODEL,
-        voice: (!useServerSpeech && settings.openaiVoice) || serverConfig.voice || DEFAULT_VOICE,
+        ttsModel: normalizeSpeechModel((!useServerSpeech && settings.openaiTTSModel) || serverConfig.ttsModel || DEFAULT_TTS_MODEL),
+        voice: normalizeSpeechVoice((!useServerSpeech && settings.openaiVoice) || serverConfig.voice || DEFAULT_VOICE),
         ttsInstructions: settings.openaiInstructions || '',
         spaSettings: spaPreferences(settings)
     };

@@ -38,12 +38,16 @@ test('atomic imports, normalized Markdown and canonical media links', async t =>
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-media-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const config = {storiesDir, baseUrl: 'https://books.example/'};
-    const payload = {version: 1, storyState: {outline: [{title, description, chapterText}]}};
+    const payload = {version: 1, settings: {openaiTTSModel: 'gpt-realtime-2.1', openaiVoice: 'cedar'},
+        storyState: {outline: [{title, description, chapterText}]}};
     const upload = () => importStoryFromExport('secret', payload, config);
     const results = await Promise.all([upload(), upload()]);
     assert.deepEqual(results.map(r => r.statusCode).sort(), [201, 409]);
     assert.deepEqual(await fs.readdir(storiesDir), ['secret']);
     const dir = path.join(storiesDir, 'secret');
+    const importedConfig = JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8'));
+    assert.equal(importedConfig.ttsModel, 'gpt-realtime-2.1');
+    assert.equal(importedConfig.voice, 'cedar');
     const chapter = path.join(dir, 'chapters', '001.md');
     assert.equal(await fs.readFile(chapter, 'utf8'), header + verse + '\n');
     await fs.writeFile(chapter, chapterText);

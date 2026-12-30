@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const {promisify} = require('util');
 const execFile = promisify(require('child_process').execFile);
+const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const filename = index => String(index).padStart(3, '0') + '.mp3';
 
 function playlist(outline, prefix = '') {
@@ -77,16 +78,12 @@ async function publishMp3(file, parts, index, config, cover) {
     const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-'));
     try {
         const tagged = path.join(dir, 'tagged.mp3');
-        const inputs = [];
-        for (const [i, data] of parts.entries()) {
-            const name = filename(i + 1);
-            await fs.promises.writeFile(path.join(dir, name), data);
-            inputs.push('file ' + name);
-        }
-        await fs.promises.writeFile(path.join(dir, 'inputs.txt'), inputs.join('\n') + '\n');
-        const args = ['-nostdin', '-loglevel', 'error', '-f', 'concat', '-i', 'inputs.txt'];
+        // Realtime supplies signed 16-bit little-endian mono PCM. Concatenate
+        // samples before encoding so there is no MP3 padding between paragraphs.
+        await fs.promises.writeFile(path.join(dir, 'source.pcm'), Buffer.concat(parts));
+        const args = ['-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'source.pcm'];
         if (cover) args.push('-i', cover);
-        args.push('-map', '0:a:0', '-c:a', 'copy', '-id3v2_version', '3');
+        args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-b:a', '80k', '-id3v2_version', '3');
         if (cover) args.push('-map', '1:v:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic',
             '-metadata:s:v:0', 'comment=Cover (front)');
         args.push('-metadata', 'track=' + index, '-metadata',

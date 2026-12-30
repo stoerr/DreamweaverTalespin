@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const {handleRequest} = require('./mapper');
+const {DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {STORIES_DIR, DEFAULT_IMAGE_QUALITY, DEFAULT_IMAGE_SIZE} = require('./storygen');
 
 function parseConfigLine(line) {
@@ -19,11 +20,11 @@ function loadServerConfig() {
         storiesDir: STORIES_DIR,
         chatModel: 'gpt-5.1',
         temperature: 1,
-        ttsModel: 'tts-1-hd',
+        ttsModel: DEFAULT_TTS_MODEL,
         imageModel: 'gpt-image-2.5-flare',
         imageQuality: DEFAULT_IMAGE_QUALITY,
         imageSize: DEFAULT_IMAGE_SIZE,
-        voice: 'alloy',
+        voice: DEFAULT_VOICE,
         serviceTier: null,
         importToken: null,
         adminToken: null,

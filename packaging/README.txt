@@ -32,6 +32,8 @@ Setup
    - importToken optional read-only key for loading stories into the browser
                  app across origins.
    - chatModel, ttsModel, imageModel, voice, temperature: OpenAI settings; defaults are fine.
+     Narration uses gpt-realtime-2.1-mini / marin by default and is encoded as 80 kbit/s mono MP3.
+     Existing Speech API model names automatically use Realtime mini; unsupported legacy voices use marin.
    - imageQuality and imageSize control newly generated artwork. Defaults are low and 1280x720 (width x height).
    - storiesDir  where stories are stored (default ./stories).
 

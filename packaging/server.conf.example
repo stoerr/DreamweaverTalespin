@@ -13,8 +13,8 @@ storiesDir=./stories
 # OpenAI models and voice settings
 chatModel=gpt-6.2-sol
 temperature=1
-ttsModel=tts-1
-voice=alloy
+ttsModel=gpt-realtime-2.1-mini
+voice=marin
 # Cover, chapter illustrations, and character sheets
 imageModel=gpt-image-2.5-flare
 imageQuality=low

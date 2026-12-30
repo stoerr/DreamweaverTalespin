@@ -1,4 +1,4 @@
-// Realtime text-to-speech transport and PCM playback for the browser.
+// Shared Realtime text-to-speech transport and browser PCM playback.
 // The account API key is used only for the HTTPS client-secret request.
 // All WebSocket requests use the short-lived secret and contain text only.
 (() => {
@@ -84,7 +84,7 @@
         try {
             if (signal.aborted) abort();
             const body = {session: {type: 'realtime', model}};
-            window.logOpenAIRequest?.('POST', '/v1/realtime/client_secrets', body);
+            globalThis.logOpenAIRequest?.('POST', '/v1/realtime/client_secrets', body);
             const response = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
                 method: 'POST',
                 headers: {Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json'},
@@ -102,8 +102,8 @@
     }
 
     class Connection {
-        static async open(apiKey, model, voice, instructions, signal) {
-            const prompt = await loadNarrationPrompt(signal);
+        static async open(apiKey, model, voice, instructions, signal, narrationPrompt) {
+            const prompt = narrationPrompt || await loadNarrationPrompt(signal);
             const secret = await createSecret(apiKey, model, signal);
             if (signal.aborted) throw signal.reason;
             const connection = new Connection(secret, model, voice, prompt, instructions, signal);
@@ -119,7 +119,7 @@
                 this.resolveReady = resolve;
                 this.rejectReady = reject;
             });
-            window.logOpenAIRequest?.('WS CONNECT', '/v1/realtime', {model});
+            globalThis.logOpenAIRequest?.('WS CONNECT', '/v1/realtime', {model});
             this.socket = new WebSocket('wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(model),
                 ['realtime', 'openai-insecure-api-key.' + secret]);
             this.onAbort = () => this.close(signal.reason);
@@ -212,7 +212,7 @@
         }
 
         send(event) {
-            window.logOpenAIRequest?.('WS SEND', '/v1/realtime', event);
+            globalThis.logOpenAIRequest?.('WS SEND', '/v1/realtime', event);
             this.socket.send(JSON.stringify(event));
         }
 
@@ -439,5 +439,7 @@
         return new Blob([header, ...buffers], {type: 'audio/wav'});
     }
 
-    window.RealtimeSpeech = {Connection, PCMPlayer, MediaElementPlayer, splitText, wavBlob};
+    const api = {Connection, PCMPlayer, MediaElementPlayer, splitText, wavBlob, SAMPLE_RATE};
+    if (typeof module === 'object' && module.exports) module.exports = api;
+    else window.RealtimeSpeech = api;
 })();
