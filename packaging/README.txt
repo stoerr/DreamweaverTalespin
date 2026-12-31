@@ -82,10 +82,15 @@ The new tab waits for the server to render a 1280x720 H.264/AAC MP4. The video o
 When rendering finishes, the browser plays the MP4; use the browser's save or download controls if needed. If the request times out, retry the same link; the render continues. One current MP4 is cached per story.
 The MP4 includes navigation chapters. The YouTube chapters link downloads timestamps
 to paste into the video description. FFmpeg and ffprobe must be on PATH.
-To enable a selectable subtitle track and SRT download, install faster-whisper
-(version 1.2 or newer in the 1.x series) in a Python virtual environment and set
-subtitlePython in server.conf to the absolute path of its bin/python. On the first
-subtitled render, the service downloads Whisper Small into its model cache. It
+To enable a selectable subtitle track and SRT download, run these commands
+from the installation directory under the account that runs the server:
+
+    uv venv --managed-python --python 3.12 .venv
+    uv pip install --python .venv/bin/python 'faster-whisper>=1.2,<2'
+
+Set subtitleVenv=.venv in server.conf and restart the server. The path is
+relative to the installation directory. On the first subtitled render,
+the service downloads Whisper Small into its model cache. It
 uses local speech recognition for timing. Captions keep the narration script (or
 saved chapter text for older recordings), with estimated times between recognized
 matches. Upload the SRT separately in YouTube Studio.

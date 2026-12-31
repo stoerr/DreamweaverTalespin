@@ -246,7 +246,11 @@ function normalizeStoryConfig(raw, serverConfig) {
     return {
         title: config.title,
         author: config.author || serverConfig.author || 'Dreamweaver Talespin',
-        subtitlePython: serverConfig.subtitlePython || '',
+        // The helper runs in a temporary rendering directory. Resolve its
+        // interpreter relative to the installed application before spawning it.
+        subtitlePython: serverConfig.subtitleVenv
+            ? path.resolve(__dirname, '..', serverConfig.subtitleVenv, 'bin', 'python')
+            : serverConfig.subtitlePython || '',
         subtitle: config.subtitle,
         description: typeof config.description === 'string' ? config.description : '',
         storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',

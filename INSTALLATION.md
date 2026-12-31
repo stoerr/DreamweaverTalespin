@@ -172,16 +172,18 @@ video description. It combines short sections to meet YouTube's ten-second minim
 note when there are fewer than three eligible chapters. All export links share the same render.
 
 To enable selectable subtitles in the MP4 and the **Download subtitles (SRT)** link, install
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper) on the story server under the account
-that runs it:
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) on the story server. Run these commands
+in the application installation directory under the account that runs the server.
 
 ```sh
-python3 -m venv ~/storyteller-subtitles
-~/storyteller-subtitles/bin/python -m pip install 'faster-whisper>=1.2,<2'
+uv venv --managed-python --python 3.12 .venv
+uv pip install --python .venv/bin/python 'faster-whisper>=1.2,<2'
 ```
 
-In the server's `server.conf`, set `subtitlePython` to the absolute path of that environment's
-`bin/python` and restart the story server. The first subtitled export downloads the multilingual
+Set `subtitleVenv=.venv` in the server's `server.conf` and restart the story server. The path is relative
+to the application installation directory, which contains `storyserver/` and `bin/`. The server runs
+`.venv/bin/python` from that installation even when `server.conf` is in a separate working directory.
+The first subtitled export downloads the multilingual
 Whisper Small model into the service user's cache. The subtitle text comes from the original narration
 script, or the saved chapter text for older recordings. Speech recognition runs locally on the CPU and
 provides timing anchors. Unmatched words keep their original wording and get estimated times. A chapter

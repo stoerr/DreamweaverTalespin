@@ -14,8 +14,8 @@ storiesDir=./stories
 chatModel=gpt-6.2-sol
 temperature=1
 ttsModel=gpt-realtime-2.1-mini
-# Optional absolute path to Python with faster-whisper installed for video subtitles.
-# subtitlePython=/home/USER/storyteller-subtitles/bin/python
+# Optional virtual environment relative to the installation directory for video subtitles.
+# subtitleVenv=.venv
 voice=marin
 # Cover, chapter illustrations, and character sheets
 imageModel=gpt-image-2.5-flare

@@ -78,6 +78,8 @@ background.
   the SRT file. Use speech recognition only to align that text to the rendered audio and estimate times
   between matched words. For existing recordings without a saved narration script, use the chapter text
   when available.
+  Configure local transcription with `subtitleVenv=.venv` in server.conf, relative to the application
+  installation directory. Run the interpreter from that environment.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

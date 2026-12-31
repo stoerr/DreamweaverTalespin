@@ -151,12 +151,12 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     assert.equal(chapters.body, '00:00 Introduction\n');
     assert.equal((await req('video-story.srt')).status, 404);
     const subtitlePath = '/stories/video-story/video-story.srt';
-    const captionConfig = {...config, subtitlePython: '/fixture/python'};
+    const captionConfig = {...config, subtitleVenv: '.venv'};
     const subtitleHead = await request(captionConfig, subtitlePath, 'HEAD');
     assert.equal(subtitleHead.status, 200);
     assert.equal(subtitleHead.headers['Content-Length'], undefined);
     const captionSignature = JSON.parse(currentSignature);
-    captionSignature.subtitles = captionConfig.subtitlePython;
+    captionSignature.subtitles = path.resolve(__dirname, '..', '.venv', 'bin', 'python');
     captionSignature.sources[0][2] = await version(path.join(dir, 'chapters', '001.md'));
     const captionText = '1\n00:00:00,000 --> 00:00:01,000\nIntroduction\n';
     await fs.writeFile(path.join(dir, 'video-story.srt'), captionText);
