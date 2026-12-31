@@ -531,6 +531,8 @@ async function ensureAudio(index, slug, paths, outline, config) {
         const previous = await readOptionalJson(paths.audioArtworkCache(index));
         const existing = await getImageVersion(file);
         const intro = index === 0 ? bookIntro(outline, config, slug) : null;
+        // Keep the text used to synthesize this recording when replacing only its tags.
+        let narrationText = previous?.version === existing ? previous.narrationText : undefined;
         const metadata = {...config, title: outline.title || config.title || slug,
             trackTitle: index === 0 ? (intro.title + ' - Introduction') :
                 (outline.chapters[index - 1].chaptertitle || outline.chapters[index - 1].title || 'Chapter ' + index)};
@@ -556,9 +558,9 @@ async function ensureAudio(index, slug, paths, outline, config) {
                 buffers = [await fs.promises.readFile(paths.videoIntroAudio)];
             } else {
                 if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
-                const chapter = (await readChapter(paths, index, outline)).replace(/^# /, '');
+                narrationText = (await readChapter(paths, index, outline)).replace(/^# /, '');
                 logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-                buffers = await textToSpeech(chapter, {model: config.ttsModel, voice: config.voice,
+                buffers = await textToSpeech(narrationText, {model: config.ttsModel, voice: config.voice,
                     instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
             }
             // Artwork may have finished generating while narration was prepared.
@@ -570,7 +572,7 @@ async function ensureAudio(index, slug, paths, outline, config) {
             await retagMp3(file, index, metadata, artwork.cover, artwork.illustration);
         }
         await writeFileAtomic(paths.audioArtworkCache(index), JSON.stringify({
-            key: cacheKey(), version: await getImageVersion(file), narration
+            key: cacheKey(), version: await getImageVersion(file), narration, narrationText
         }), 'utf8');
     });
 }
@@ -1270,8 +1272,18 @@ async function collectVideoSources(paths, outline, config, slug) {
         const audio = paths.audioFile(i + 1);
         const [imageVersion, audioVersion] = await Promise.all([getImageVersion(image), getImageVersion(audio)]);
         const title = chapter.chaptertitle || chapter.title || 'Chapter ' + (i + 1);
-        const textVersion = config.subtitlePython ? await getImageVersion(paths.chapterFile(i + 1)) : null;
-        return {image, audio, imageVersion, audioVersion, title, textVersion};
+        let text;
+        let textVersion = null;
+        if (config.subtitlePython) {
+            const audioInfo = audioVersion ? await readOptionalJson(paths.audioArtworkCache(i + 1)) : null;
+            if (audioInfo?.version === audioVersion && typeof audioInfo.narrationText === 'string') {
+                text = audioInfo.narrationText;
+                textVersion = 'recorded:' + audioVersion;
+            } else {
+                textVersion = await getImageVersion(paths.chapterFile(i + 1));
+            }
+        }
+        return {image, audio, imageVersion, audioVersion, title, textVersion, text};
     }));
     return {
         chapters,
@@ -1397,7 +1409,12 @@ function ensureStoryVideo(slug, paths, config) {
             const titleCard = await ensureVideoTitleCard(slug, paths, config, sources);
             if (config.subtitlePython) {
                 for (const [i, chapter] of sources.chapters.entries()) {
-                    if (chapter.textVersion) chapter.text = (await readChapter(paths, i + 1, currentOutline)).replace(/^# /, '');
+                    if (chapter.text !== undefined) continue;
+                    if (chapter.textVersion) {
+                        chapter.text = (await readChapter(paths, i + 1, currentOutline)).replace(/^# /, '');
+                    } else {
+                        logInfo('No source text for video subtitles in chapter ' + (i + 1) + ' of ' + slug);
+                    }
                 }
             }
             logInfo('Rendering video introduction for ' + slug);

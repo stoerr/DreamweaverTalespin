@@ -74,8 +74,10 @@ background.
   Do not render cover titles with FFmpeg.
 - Video exports embed navigation chapters for the introduction and every story chapter. Use the rendered
   segment durations for the chapter boundaries and offer a separate chapter list for the YouTube description.
-  When local transcription is enabled, align the available story text to the rendered audio and export
-  the same timed captions as a selectable MP4 track and a separate SRT file.
+  When subtitles are enabled, use the original narration text for both the selectable MP4 track and
+  the SRT file. Use speech recognition only to align that text to the rendered audio and estimate times
+  between matched words. For existing recordings without a saved narration script, use the chapter text
+  when available.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

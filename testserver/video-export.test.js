@@ -22,6 +22,25 @@ test('YouTube timestamps merge short intro and closing sections while MP4 keeps 
     assert.match(captions.youtubeChapters(timeline.slice(0, 2)), /timestamps are for reference/);
 });
 
+test('subtitle wording comes entirely from the script despite recognition substitutions, additions and omissions', () => {
+    const text = 'In der Nacht sprang der Kater über die Mauer.';
+    const spoken = [
+        ['in', 2100, 2300], ['der', 2350, 2500], ['nacht', 2550, 3000],
+        ['sang', 3100, 3400], ['plötzlich', 3450, 3750], ['der', 3800, 3950],
+        ['hund', 4000, 4600], ['die', 4750, 4900], ['mauer', 4950, 5400]
+    ].map(([text, start, end]) => ({text, start, end}));
+    const srt = captions.srt([spoken, [], spoken], [
+        {start: 5000, end: 14000, text, speechOffset: 2000},
+        {start: 14000, end: 18000, text: 'Originaltext ohne Treffer.', speechOffset: 2000},
+        {start: 18000, end: 22000, speechOffset: 2000}
+    ]);
+    const subtitleText = srt.split('\n').filter(line => line && !/^\d+$/.test(line) && !line.includes(' --> ')).join(' ');
+    assert.equal(subtitleText, text + ' Originaltext ohne Treffer.');
+    assert.match(srt, /00:00:07,100 -->/);
+    assert.match(srt, /00:00:16,000 --> 00:00:18,000/);
+    assert.doesNotMatch(srt, /sang|plötzlich|hund/);
+});
+
 test('rendered MP4 carries chapters and the same captions as its SRT download', {skip: !toolsAvailable}, async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-video-export-'));
     t.after(() => fs.rm(dir, {recursive: true, force: true}));
@@ -29,7 +48,7 @@ test('rendered MP4 carries chapters and the same captions as its SRT download', 
         assert.deepEqual(files, ['intro.mp4', 'chapter-0.mp4']);
         return [
             [{text: 'intro', start: 100, end: 500}],
-            [{text: 'chapter', start: 2100, end: 2500}, {text: ' one', start: 2500, end: 2900}]
+            [{text: 'chapter', start: 2100, end: 2500}, {text: ' two', start: 2500, end: 2900}]
         ];
     });
     const {publishVideo} = require('../storyserver/video');

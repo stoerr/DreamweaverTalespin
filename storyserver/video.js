@@ -9,7 +9,7 @@ const {transcribeVideo, chapterTimeline, chapterMetadata, youtubeChapters, srt} 
 // Longer keyframe intervals reduce repeated full-image frames. The small server
 // renders one chapter at a time, with a bounded encoder thread count.
 // Rebuild older exports to include the chapter markers and companion files.
-const VIDEO_FORMAT_VERSION = 4;
+const VIDEO_FORMAT_VERSION = 5;
 const CHAPTER_PAUSE_MS = 2000;
 const VIDEO_TIMEOUT = 60 * 60 * 1000;
 const FIT_FILTER = 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,' +
@@ -125,7 +125,7 @@ async function publishVideo(file, chapters, {title, intro, chaptersFile, subtitl
             const output = 'chapter-' + i + '.mp4';
             onProgress(i, chapters.length);
             await runTool('ffmpeg', chapterVideoArgs('image-' + i + '.jpg', 'audio-' + i + '.mp3', output), dir, VIDEO_TIMEOUT);
-            parts.push({file: output, title: chapters[i].title, text: chapters[i].text});
+            parts.push({file: output, title: chapters[i].title, text: chapters[i].text, speechOffset: CHAPTER_PAUSE_MS});
             // The chapter inputs are no longer needed, even for long stories.
             await fs.rm(path.join(dir, 'image-' + i + '.jpg'));
             await fs.rm(path.join(dir, 'audio-' + i + '.mp3'));

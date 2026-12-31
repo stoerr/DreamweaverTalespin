@@ -86,7 +86,9 @@ To enable a selectable subtitle track and SRT download, install faster-whisper
 (version 1.2 or newer in the 1.x series) in a Python virtual environment and set
 subtitlePython in server.conf to the absolute path of its bin/python. On the first
 subtitled render, the service downloads Whisper Small into its model cache. It
-transcribes the finished audio locally. Upload the SRT separately in YouTube Studio.
+uses local speech recognition for timing. Captions keep the narration script (or
+saved chapter text for older recordings), with estimated times between recognized
+matches. Upload the SRT separately in YouTube Studio.
 
 Audio introduction and archives
 -------------------------------

@@ -182,8 +182,10 @@ python3 -m venv ~/storyteller-subtitles
 
 In the server's `server.conf`, set `subtitlePython` to the absolute path of that environment's
 `bin/python` and restart the story server. The first subtitled export downloads the multilingual
-Whisper Small model into the service user's cache. Transcription runs locally on the CPU and uses
-the rendered narration for timing. Upload the SRT separately in YouTube Studio.
+Whisper Small model into the service user's cache. The subtitle text comes from the original narration
+script, or the saved chapter text for older recordings. Speech recognition runs locally on the CPU and
+provides timing anchors. Unmatched words keep their original wording and get estimated times. A chapter
+with no saved text has no captions. Upload the SRT separately in YouTube Studio.
 
 Run all offline regression tests from a source checkout with `npm test` (no `npm install` needed).
 They do not start a server or call OpenAI. MP3 integration tests use local FFmpeg/ffprobe

@@ -150,4 +150,19 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     assert.equal(speech.length, 1);
     assert.ok(speech[0].includes('Updated short description.'));
     assert.equal(encodes.length, 2);
+
+    // Keep the text actually sent to speech synthesis with a new recording.
+    await fs.rm(path.join(audioDir, '001.mp3'));
+    await consume(await serveChapterAudio(slug, 1, config, 'GET', 'bytes=0-6'), 206);
+    const tagCache = path.join(audioDir, '.001-artwork.json');
+    const recording = JSON.parse(await fs.readFile(tagCache, 'utf8'));
+    assert.equal(recording.narrationText, speech[1]);
+    assert.match(recording.narrationText, /Existing chapter\./);
+    await fs.writeFile(path.join(dir, 'chapters', '001.md'), 'Later manuscript edit.');
+    await fs.writeFile(illustration, 'a newer chapter illustration');
+    await consume(await serveChapterAudio(slug, 1, config, 'GET', 'bytes=0-6'), 206);
+    const retagged = JSON.parse(await fs.readFile(tagCache, 'utf8'));
+    assert.notEqual(retagged.version, recording.version);
+    assert.equal(retagged.narrationText, recording.narrationText);
+    assert.equal(speech.length, 2);
 });
