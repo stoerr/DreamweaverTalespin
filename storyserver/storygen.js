@@ -109,6 +109,8 @@ function pathForStory(baseDir, slug) {
         epubFile: path.join(storyDir, slug + '.epub'),
         epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
         videoFile: path.join(storyDir, slug + '.mp4'),
+        videoChapters: path.join(storyDir, slug + '-kapitel.txt'),
+        videoSubtitles: path.join(storyDir, slug + '.srt'),
         videoCache: path.join(storyDir, '.video-sources.json'),
         videoIntroAudio: path.join(storyDir, '.video-intro.pcm'),
         videoIntroCache: path.join(storyDir, '.video-intro.json'),
@@ -244,6 +246,7 @@ function normalizeStoryConfig(raw, serverConfig) {
     return {
         title: config.title,
         author: config.author || serverConfig.author || 'Dreamweaver Talespin',
+        subtitlePython: serverConfig.subtitlePython || '',
         subtitle: config.subtitle,
         description: typeof config.description === 'string' ? config.description : '',
         storyDetails: typeof config.storyDetails === 'string' ? config.storyDetails : '',
@@ -1262,27 +1265,33 @@ async function collectVideoSources(paths, outline, config, slug) {
     const intro = bookIntro(outline, config, slug);
     const introKey = introNarrationKey(intro, config);
     const coverVersion = await getImageVersion(paths.cover);
-    const chapters = await Promise.all(outline.chapters.map(async (_, i) => {
+    const chapters = await Promise.all(outline.chapters.map(async (chapter, i) => {
         const image = paths.chapterImage(i + 1);
         const audio = paths.audioFile(i + 1);
         const [imageVersion, audioVersion] = await Promise.all([getImageVersion(image), getImageVersion(audio)]);
-        return {image, audio, imageVersion, audioVersion};
+        const title = chapter.chaptertitle || chapter.title || 'Chapter ' + (i + 1);
+        const textVersion = config.subtitlePython ? await getImageVersion(paths.chapterFile(i + 1)) : null;
+        return {image, audio, imageVersion, audioVersion, title, textVersion};
     }));
     return {
         chapters,
         intro: {...intro, image: paths.cover, audio: paths.videoIntroAudio},
         introKey,
         coverVersion,
+        subtitles: Boolean(config.subtitlePython),
         missingImages: chapters.flatMap((chapter, i) => chapter.imageVersion ? [] : [i + 1]),
         missingAudio: chapters.flatMap((chapter, i) => chapter.audioVersion ? [] : [i + 1]),
         signature: JSON.stringify({format: VIDEO_FORMAT_VERSION, outline: await getImageVersion(paths.outline),
-            cover: coverVersion, intro: introKey, sources: chapters.map(({imageVersion, audioVersion}) => [imageVersion, audioVersion])})
+            cover: coverVersion, intro: introKey, introAudio: await getImageVersion(paths.videoIntroAudio),
+            subtitles: config.subtitlePython || '', language: outline.language || config.language,
+            sources: chapters.map(({imageVersion, audioVersion, textVersion}) => [imageVersion, audioVersion, textVersion])})
     };
 }
 
 async function videoIsCurrent(paths, sources) {
     if (!sources.coverVersion || sources.missingImages.length || sources.missingAudio.length ||
-        !await fileExists(paths.videoFile)) return false;
+        !await fileExists(paths.videoFile) || !await fileExists(paths.videoChapters) ||
+        (sources.subtitles && !await fileExists(paths.videoSubtitles))) return false;
     const previous = await fs.promises.readFile(paths.videoCache, 'utf8').catch(error => {
         if (error.code === 'ENOENT') return null;
         throw error;
@@ -1372,7 +1381,7 @@ function ensureStoryVideo(slug, paths, config) {
             requireVideoImages(initial);
             if (await videoIsCurrent(paths, initial)) return;
             logInfo('Preparing video for story ' + slug);
-            await checkVideoEncoder(paths.base);
+            await checkVideoEncoder(paths.base, config.subtitlePython);
             if (!initial.coverVersion) await ensureCover(slug, paths, config, outline);
             await ensureAudio(0, slug, paths, outline, config);
             for (let i = 1; i <= outline.chapters.length; i++) {
@@ -1386,10 +1395,19 @@ function ensureStoryVideo(slug, paths, config) {
             requireVideoImages(sources);
             if (sources.missingAudio.length || !sources.coverVersion) throw new Error('Video source media unavailable');
             const titleCard = await ensureVideoTitleCard(slug, paths, config, sources);
+            if (config.subtitlePython) {
+                for (const [i, chapter] of sources.chapters.entries()) {
+                    if (chapter.textVersion) chapter.text = (await readChapter(paths, i + 1, currentOutline)).replace(/^# /, '');
+                }
+            }
             logInfo('Rendering video introduction for ' + slug);
             await publishVideo(paths.videoFile, sources.chapters, {
                 title: sources.intro.title,
                 intro: {...sources.intro, titleCard},
+                chaptersFile: paths.videoChapters,
+                subtitlesFile: paths.videoSubtitles,
+                python: config.subtitlePython,
+                language: currentOutline.language || config.language,
                 onProgress(completed, total) {
                     logInfo(completed === total ? 'Combining chapter videos for ' + slug :
                         'Rendering video chapter ' + (completed + 1) + '/' + total + ' of ' + slug);
@@ -1411,16 +1429,23 @@ function ensureStoryVideo(slug, paths, config) {
     });
 }
 
-async function serveStoryVideo(slug, serverConfig, method, range, response) {
+async function serveStoryVideo(slug, serverConfig, method, range, response, asset = 'video') {
     const baseDir = serverConfig.storiesDir || STORIES_DIR;
     const paths = pathForStory(baseDir, slug);
     const raw = await loadStoryConfig(paths);
     if (!raw) return buildMissing();
     const outline = await loadOutline(paths);
     if (!outline?.chapters?.length) return buildMissing();
-    const headers = {'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
-        'Content-Disposition': 'inline; filename="' + slug + '.mp4"'};
     const config = normalizeStoryConfig(raw, serverConfig);
+    if (asset === 'subtitles' && !config.subtitlePython) return buildMissing();
+    const files = {
+        video: {file: paths.videoFile, type: 'video/mp4', disposition: 'inline'},
+        chapters: {file: paths.videoChapters, type: 'text/plain; charset=utf-8', disposition: 'attachment'},
+        subtitles: {file: paths.videoSubtitles, type: 'application/x-subrip', disposition: 'attachment'}
+    };
+    const {file, type, disposition} = files[asset];
+    const headers = {'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+        'Content-Disposition': disposition + '; filename="' + path.basename(file) + '"'};
     config.slug = slug;
     config.storiesDir = baseDir;
     try {
@@ -1432,7 +1457,7 @@ async function serveStoryVideo(slug, serverConfig, method, range, response) {
             await ensureStoryVideo(slug, paths, config);
         }
         if (response && (response.destroyed || response.writableEnded)) return;
-        const result = await mediaResponse(paths.videoFile, method, range, 'video/mp4');
+        const result = await mediaResponse(file, method, range, type);
         result.headers['Content-Disposition'] = headers['Content-Disposition'];
         result.headers['Cache-Control'] = headers['Cache-Control'];
         return result;
@@ -2028,7 +2053,9 @@ function buildIndexHtml(slug, config, outline, coverVersion, characters, chapter
             '<a class="story-link" href="' + storyPath + '/audio/000.mp3">Introduction (MP3)</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.m3u">Playlist</a>' +
             '<a class="story-link" href="' + storyPath + '/audio/' + safeSlug + '.zip">Download all audio</a>' +
-            (chapterSection ? '<a class="story-link" href="' + storyPath + '/' + safeSlug + '.mp4" target="_blank" rel="noopener">Play video (MP4)</a>' : '') : '') +
+            (chapterSection ? '<a class="story-link" href="' + storyPath + '/' + safeSlug + '.mp4" target="_blank" rel="noopener">Play video (MP4)</a>' +
+                '<a class="story-link" href="' + storyPath + '/' + safeSlug + '-kapitel.txt">YouTube chapters</a>' +
+                (config.subtitlePython ? '<a class="story-link" href="' + storyPath + '/' + safeSlug + '.srt">Download subtitles (SRT)</a>' : '') : '') : '') +
         '</div>' +
         (language ? '<p class="story-muted small mb-1">Language: ' + language + '</p>' : '') +
         (storyIdea && outline?.description ? '<p class="story-muted small mb-0">Story idea: ' + storyIdea + '</p>' : '') +

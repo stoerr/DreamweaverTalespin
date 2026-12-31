@@ -80,6 +80,13 @@ On a story page, open Story tools and choose Play video (MP4).
 Prepare all chapter illustrations first; missing chapter audio is synthesized as needed.
 The new tab waits for the server to render a 1280x720 H.264/AAC MP4. The video opens with the book cover, title and subtitle, with spoken title, subtitle and short description; missing cover art is generated as needed. The server always uses OpenAI image editing to add the title and subtitle to a separate cached cover image (the original cover is not modified). Older cached title cards and MP4s are regenerated lazily with the new rendering version. Each chapter starts with a two-second silent pause on its image. Intro narration and existing chapter audio are reused when possible.
 When rendering finishes, the browser plays the MP4; use the browser's save or download controls if needed. If the request times out, retry the same link; the render continues. One current MP4 is cached per story.
+The MP4 includes navigation chapters. The YouTube chapters link downloads timestamps
+to paste into the video description. FFmpeg and ffprobe must be on PATH.
+To enable a selectable subtitle track and SRT download, install faster-whisper
+(version 1.2 or newer in the 1.x series) in a Python virtual environment and set
+subtitlePython in server.conf to the absolute path of its bin/python. On the first
+subtitled render, the service downloads Whisper Small into its model cache. It
+transcribes the finished audio locally. Upload the SRT separately in YouTube Studio.
 
 Audio introduction and archives
 -------------------------------

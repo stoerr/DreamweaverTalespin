@@ -32,6 +32,7 @@
             <outputDirectory>storyserver</outputDirectory>
             <includes>
                 <include>*.js</include>
+                <include>transcribe-video.py</include>
             </includes>
             <fileMode>0644</fileMode>
             <directoryMode>0755</directoryMode>

@@ -72,6 +72,10 @@ background.
 - Add book titles and subtitles to cover title cards with OpenAI image editing, using the original cover as a reference.
   Cache the separate edited image for the video introduction and story list; keep the original cover unchanged.
   Do not render cover titles with FFmpeg.
+- Video exports embed navigation chapters for the introduction and every story chapter. Use the rendered
+  segment durations for the chapter boundaries and offer a separate chapter list for the YouTube description.
+  When local transcription is enabled, align the available story text to the rendered audio and export
+  the same timed captions as a selectable MP4 track and a separate SRT file.
 - It's done serverless in HTML+CSS+JavaScript.
 - We will use the OpenAI APIs. And bootstrap for formatting, imported from CDN.
 - For the development server the files are served from directory docs/.

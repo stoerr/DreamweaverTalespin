@@ -10,7 +10,7 @@ Both end with the same run steps (see [Run the server](#run-the-server)).
 ## Requirements
 
 - **Node.js 22 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
-- Install **FFmpeg** for MP3 generation and image processing, and **zip** for archives and EPUBs. Both must be on the server's PATH. The server renders exact character sheet captions when FFmpeg supports `drawtext` with a default font. Otherwise the image model renders the caption, so spelling may vary. On macOS use `brew install ffmpeg` and the system `zip`.
+- Install **FFmpeg** (including `ffprobe`) for MP3/MP4 generation and image processing, and **zip** for archives and EPUBs. These tools must be on the server's PATH. The server renders exact character sheet captions when FFmpeg supports `drawtext` with a default font. Otherwise the image model renders the caption, so spelling may vary. On macOS use `brew install ffmpeg` and the system `zip`.
 - **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
 - For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
 - For option B only: **curl** and a GitHub token with the `read:packages` scope.
@@ -163,6 +163,27 @@ The old chapters/*.mp3 URLs are retired.
 Existing chapter Markdown is normalized on read. Cached narration is reused; MP3 artwork tags and ZIPs refresh when their sources change. Cached EPUBs are reused.
 To regenerate an affected download, move it and dependent archives aside while the server is stopped.
 Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
+
+## YouTube video export
+
+Open **Story tools** on a story page. **Play video (MP4)** opens a video with chapter markers for
+the introduction and each chapter. **YouTube chapters** downloads `<slug>-kapitel.txt` for the
+video description. It combines short sections to meet YouTube's ten-second minimum and adds a
+note when there are fewer than three eligible chapters. All export links share the same render.
+
+To enable selectable subtitles in the MP4 and the **Download subtitles (SRT)** link, install
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) on the story server under the account
+that runs it:
+
+```sh
+python3 -m venv ~/storyteller-subtitles
+~/storyteller-subtitles/bin/python -m pip install 'faster-whisper>=1.2,<2'
+```
+
+In the server's `server.conf`, set `subtitlePython` to the absolute path of that environment's
+`bin/python` and restart the story server. The first subtitled export downloads the multilingual
+Whisper Small model into the service user's cache. Transcription runs locally on the CPU and uses
+the rendered narration for timing. Upload the SRT separately in YouTube Studio.
 
 Run all offline regression tests from a source checkout with `npm test` (no `npm install` needed).
 They do not start a server or call OpenAI. MP3 integration tests use local FFmpeg/ffprobe

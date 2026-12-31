@@ -3,12 +3,13 @@ const path = require('path');
 const {runTool} = require('./media');
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const {createHash} = require('crypto');
+const {transcribeVideo, chapterTimeline, chapterMetadata, youtubeChapters, srt} = require('./video-captions');
 
 // Static chapter illustrations: encode at their default native HD resolution.
 // Longer keyframe intervals reduce repeated full-image frames. The small server
 // renders one chapter at a time, with a bounded encoder thread count.
-// Rebuild older MP4s whose opening card may contain locally rendered text.
-const VIDEO_FORMAT_VERSION = 3;
+// Rebuild older exports to include the chapter markers and companion files.
+const VIDEO_FORMAT_VERSION = 4;
 const CHAPTER_PAUSE_MS = 2000;
 const VIDEO_TIMEOUT = 60 * 60 * 1000;
 const FIT_FILTER = 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,' +
@@ -44,11 +45,15 @@ function chapterVideoArgs(image, audio, output, {intro = false} = {}) {
     ];
 }
 
-function concatVideoArgs(output, title) {
+function concatVideoArgs(output, title, {captions = false} = {}) {
     return [
         '-nostdin', '-loglevel', 'error', '-f', 'concat', '-safe', '1', '-i', 'chapters.txt',
-        '-map', '0:v:0', '-map', '0:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
-        '-c', 'copy', '-metadata', 'title=' + title, '-movflags', '+faststart', output
+        '-f', 'ffmetadata', '-i', 'chapters.ffmetadata',
+        ...(captions ? ['-f', 'srt', '-i', 'captions.srt'] : []),
+        '-map', '0:v:0', '-map', '0:a:0', '-map_metadata:g', '-1', '-map_chapters', '1',
+        '-c', 'copy',
+        ...(captions ? ['-map', '2:s:0', '-c:s', 'mov_text', '-disposition:s:0', '0'] : []),
+        '-metadata', 'title=' + title, '-movflags', '+faststart', output
     ];
 }
 
@@ -61,8 +66,10 @@ function videoEncoderArgs() {
     ];
 }
 
-async function checkVideoEncoder(cwd) {
+async function checkVideoEncoder(cwd, python) {
+    await runTool('ffprobe', ['-version'], cwd);
     await runTool('ffmpeg', videoEncoderArgs(), cwd);
+    if (python) await runTool(python, ['-c', 'import faster_whisper'], cwd);
 }
 
 function titleCardPrompt(intro) {
@@ -89,7 +96,15 @@ async function snapshot(source, target) {
     }
 }
 
-async function publishVideo(file, chapters, {title, intro, onProgress, beforePublish}) {
+async function segmentDuration(file, dir) {
+    const result = await runTool('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
+        '-of', 'default=noprint_wrappers=1:nokey=1', file], dir);
+    const duration = Math.round(Number(result.trim()) * 1_000_000);
+    if (!Number.isSafeInteger(duration) || duration <= 0) throw new Error('Invalid video segment duration: ' + file);
+    return duration;
+}
+
+async function publishVideo(file, chapters, {title, intro, chaptersFile, subtitlesFile, python, language, onProgress, beforePublish}) {
     if (!chapters.length) throw new Error('No chapters for video');
     const dir = await fs.mkdtemp(path.join(path.dirname(file), '.video-'));
     try {
@@ -105,21 +120,37 @@ async function publishVideo(file, chapters, {title, intro, onProgress, beforePub
         // The OpenAI-edited card already contains the title and subtitle.
         await snapshot(intro.titleCard, path.join(dir, 'title-card.jpg'));
         await runTool('ffmpeg', chapterVideoArgs('title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}), dir, VIDEO_TIMEOUT);
-        const entries = ["file 'intro.mp4'"];
+        const parts = [{file: 'intro.mp4', title: 'Introduction', text: intro.text}];
         for (let i = 0; i < chapters.length; i++) {
             const output = 'chapter-' + i + '.mp4';
             onProgress(i, chapters.length);
             await runTool('ffmpeg', chapterVideoArgs('image-' + i + '.jpg', 'audio-' + i + '.mp3', output), dir, VIDEO_TIMEOUT);
-            entries.push("file '" + output + "'");
+            parts.push({file: output, title: chapters[i].title, text: chapters[i].text});
             // The chapter inputs are no longer needed, even for long stories.
             await fs.rm(path.join(dir, 'image-' + i + '.jpg'));
             await fs.rm(path.join(dir, 'audio-' + i + '.mp3'));
         }
-        onProgress(chapters.length, chapters.length);
+        for (const part of parts) part.duration = await segmentDuration(part.file, dir);
+        const timeline = chapterTimeline(parts);
+        const entries = timeline.map(part => "file '" + part.file + "'\nduration " + (part.duration / 1_000_000).toFixed(6));
         await fs.writeFile(path.join(dir, 'chapters.txt'), entries.join('\n') + '\n');
-        await runTool('ffmpeg', concatVideoArgs('complete.mp4', title), dir, VIDEO_TIMEOUT);
+        await fs.writeFile(path.join(dir, 'chapters.ffmetadata'), chapterMetadata(timeline));
+        await fs.writeFile(path.join(dir, 'youtube-chapters.txt'), youtubeChapters(timeline));
+        if (python) {
+            // Captioning can run for the length of a whole audiobook on CPU.
+            const durationMs = timeline.at(-1).end;
+            const tracks = await transcribeVideo(python, parts.map(part => part.file), language, dir,
+                Math.min(2_147_483_647, VIDEO_TIMEOUT + 3 * durationMs));
+            const captions = srt(tracks, timeline);
+            if (!captions) throw new Error('The rendered video produced no timed subtitles');
+            await fs.writeFile(path.join(dir, 'captions.srt'), captions);
+        }
+        onProgress(chapters.length, chapters.length);
+        await runTool('ffmpeg', concatVideoArgs('complete.mp4', title, {captions: Boolean(python)}), dir, VIDEO_TIMEOUT);
         // Never publish a stale render if a source changed during encoding.
         await beforePublish();
+        await fs.rename(path.join(dir, 'youtube-chapters.txt'), chaptersFile);
+        if (python) await fs.rename(path.join(dir, 'captions.srt'), subtitlesFile);
         await fs.rename(path.join(dir, 'complete.mp4'), file);
     } finally {
         await fs.rm(dir, {recursive: true, force: true});

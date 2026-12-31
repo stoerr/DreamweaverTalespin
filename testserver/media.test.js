@@ -118,12 +118,16 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
         return ino + '-' + mtimeNs + '-' + size;
     };
     await fs.writeFile(path.join(dir, 'video-story.mp4'), 'abcdef');
+    await fs.writeFile(path.join(dir, 'video-story-kapitel.txt'), '00:00 Introduction\n');
     await fs.writeFile(path.join(dir, '.video-sources.json'), JSON.stringify({
         format: VIDEO_FORMAT_VERSION,
         outline: await version(path.join(dir, 'outline.json')),
         cover: await version(cover),
         intro: introNarrationKey(bookIntro(outline, storyConfig, 'video-story'), storyConfig),
-        sources: [[await version(image), await version(audio)]]
+        introAudio: null,
+        subtitles: '',
+        language: outline.language || storyConfig.language || null,
+        sources: [[await version(image), await version(audio), null]]
     }));
     const videoCache = path.join(dir, '.video-sources.json');
     const currentSignature = await fs.readFile(videoCache, 'utf8');
@@ -142,6 +146,25 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     const full = await req('video-story.mp4');
     assert.equal(full.status, 200);
     assert.equal(full.body, 'abcdef');
+    const chapters = await req('video-story-kapitel.txt');
+    assert.equal(chapters.headers['Content-Disposition'], 'attachment; filename="video-story-kapitel.txt"');
+    assert.equal(chapters.body, '00:00 Introduction\n');
+    assert.equal((await req('video-story.srt')).status, 404);
+    const subtitlePath = '/stories/video-story/video-story.srt';
+    const captionConfig = {...config, subtitlePython: '/fixture/python'};
+    const subtitleHead = await request(captionConfig, subtitlePath, 'HEAD');
+    assert.equal(subtitleHead.status, 200);
+    assert.equal(subtitleHead.headers['Content-Length'], undefined);
+    const captionSignature = JSON.parse(currentSignature);
+    captionSignature.subtitles = captionConfig.subtitlePython;
+    captionSignature.sources[0][2] = await version(path.join(dir, 'chapters', '001.md'));
+    const captionText = '1\n00:00:00,000 --> 00:00:01,000\nIntroduction\n';
+    await fs.writeFile(path.join(dir, 'video-story.srt'), captionText);
+    await fs.writeFile(videoCache, JSON.stringify(captionSignature));
+    const subtitles = await request(captionConfig, subtitlePath);
+    assert.equal(subtitles.headers['Content-Disposition'], 'attachment; filename="video-story.srt"');
+    assert.equal(subtitles.body, captionText);
+    await fs.writeFile(videoCache, currentSignature);
     const part = await req('video-story.mp4', 'GET', 'bytes=1-3');
     assert.equal(part.status, 206);
     assert.equal(part.body, 'bcd');

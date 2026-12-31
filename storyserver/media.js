@@ -42,7 +42,8 @@ function audioResponse(file, method, range) {
 }
 
 async function runTool(command, args, cwd, timeout = 300000) {
-    await execFile(command, args, {cwd, timeout, killSignal: 'SIGKILL'});
+    const {stdout} = await execFile(command, args, {cwd, timeout, killSignal: 'SIGKILL'});
+    return stdout;
 }
 
 let captionSupport;
