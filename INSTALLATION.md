@@ -10,7 +10,7 @@ Both end with the same run steps (see [Run the server](#run-the-server)).
 ## Requirements
 
 - **Node.js 22 or newer** to run the server. No `npm install` is needed. Check with `node --version`.
-- Install **FFmpeg** for MP3 generation and image processing, and **zip** for archives and EPUBs. Both must be on the server's PATH. The server renders exact character sheet captions when FFmpeg supports `drawtext` with a default font. Otherwise the image model renders the caption, so spelling may vary. On macOS use `brew install ffmpeg` and the system `zip`.
+- Install **FFmpeg** (including `ffprobe`) for MP3/MP4 generation and image processing, and **zip** for archives and EPUBs. These tools must be on the server's PATH. The server renders exact character sheet captions when FFmpeg supports `drawtext` with a default font. Otherwise the image model renders the caption, so spelling may vary. On macOS use `brew install ffmpeg` and the system `zip`.
 - **OpenAI API key** to generate outlines, chapters and audio. Without it the server still starts; requests that need generation fail with `Missing OPENAI_API_KEY environment variable` (see the log).
 - For option A only: **Git**, **Java 17** and **Maven 3** (tested with 3.9).
 - For option B only: **curl** and a GitHub token with the `read:packages` scope.
@@ -151,18 +151,46 @@ Set `baseUrl` to the address reachable by your player. The fallback is http://lo
 The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` uses relative filenames: `000.mp3`
 (the video introduction), followed by `001.mp3`, `002.mp3`, and so on. They refer to files
 in the same audio directory as the playlist. The ZIP includes the same relative playlist
-and all MP3s, plus the available book cover as `cover.jpg` at the archive root. The RSS feed uses full URLs built from `baseUrl`.
+and all MP3s, plus the available book cover as `cover.jpg` at the archive root. The RSS feed
+uses full URLs built from `baseUrl`.
 
 MP3s contain ID3v2.3 title, album, artist and track tags. Available book covers and chapter
 illustrations are embedded directly as front-cover and illustration pictures; players may display
-only one picture. Cached MP3 artwork is refreshed without regenerating or re-encoding narration.
-Missing illustrations are not generated solely for tagging. Track 000 reuses the cached video intro
-and embeds the book cover. Old audio ZIPs are rebuilt automatically to include the intro, updated tags and cover.jpg; replacing or removing the cover refreshes the archive too.
+only one picture. Track 000 reuses the saved video introduction and embeds the available book cover.
 The old chapters/*.mp3 URLs are retired.
 
-Existing chapter Markdown is normalized on read. Cached narration is reused; MP3 artwork tags and ZIPs refresh when their sources change. Cached EPUBs are reused.
+New MP3s also store the available original narration in the ID3v2.3 USLT tag. With `subtitleVenv`
+configured, SYLT adds timestamps based on each MP3's audio, including the intro. A compatible
+player can show the transcript in its lyrics view. The timing pass can delay initial generation.
+
+Existing chapter Markdown is normalized on read. Existing MP3s, ZIPs, and EPUBs are served as stored.
 To regenerate an affected download, move it and dependent archives aside while the server is stopped.
 Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
+
+## YouTube video export
+
+Open **Story tools** on a story page. **Play video (MP4)** opens a video with chapter markers for
+the introduction and each chapter. **YouTube chapters** downloads `<slug>-kapitel.txt` for the
+video description. It combines short sections to meet YouTube's ten-second minimum and adds a
+note when there are fewer than three eligible chapters. All export links share the same render.
+
+To enable selectable subtitles in the MP4 and the **Download subtitles (SRT)** link, install
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) on the story server. Run these commands
+in the application installation directory under the account that runs the server.
+
+```sh
+uv venv --managed-python --python 3.12 .venv
+uv pip install --python .venv/bin/python 'faster-whisper>=1.2,<2'
+```
+
+Set `subtitleVenv=.venv` in the server's `server.conf` and restart the story server. The path is relative
+to the application installation directory, which contains `storyserver/` and `bin/`. The server runs
+`.venv/bin/python` from that installation even when `server.conf` is in a separate working directory.
+The first subtitled export downloads the multilingual
+Whisper Small model into the service user's cache. The subtitle text comes from the original narration
+script, or the saved chapter text for older recordings. Speech recognition runs locally on the CPU and
+provides timing anchors. Unmatched words keep their original wording and get estimated times. A chapter
+with no saved text has no captions. Upload the SRT separately in YouTube Studio.
 
 Run all offline regression tests from a source checkout with `npm test` (no `npm install` needed).
 They do not start a server or call OpenAI. MP3 integration tests use local FFmpeg/ffprobe

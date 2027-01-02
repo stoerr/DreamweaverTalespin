@@ -46,6 +46,7 @@ dreamweavertalespin
 .Trashes
 .VolumeIcon.icns
 .vscode-test
+.venv/
 .vuepress/dist
 .yarn-integrity
 .yarn/build-state.yml

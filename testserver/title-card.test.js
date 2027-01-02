@@ -4,10 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {createHash} = require('node:crypto');
 const {setTimeout: delay} = require('node:timers/promises');
 
-test('story page replaces legacy title cards using OpenAI even when FFmpeg supports text', {timeout: 5000}, async t => {
+test('story page preserves an existing title card and uses OpenAI to create a missing one', {timeout: 5000}, async t => {
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-title-card-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const config = {storiesDir};
@@ -42,23 +41,15 @@ test('story page replaces legacy title cards using OpenAI even when FFmpeg suppo
     assert.equal(result.statusCode, 201);
     const dir = path.join(storiesDir, slug);
     await fs.writeFile(path.join(dir, 'cover.jpg'), original);
-    // Legacy manifests did not distinguish local text from OpenAI edits.
-    const {bookIntro, titleCardPrompt} = require('../storyserver/video');
-    const outline = JSON.parse(await fs.readFile(path.join(dir, 'outline.json'), 'utf8'));
-    const {ino, mtimeNs, size} = await fs.stat(path.join(dir, 'cover.jpg'), {bigint: true});
-    const coverVersion = ino + '-' + mtimeNs + '-' + size;
-    const oldKey = createHash('sha256').update(JSON.stringify([
-        titleCardPrompt(bookIntro(outline, config, slug)), coverVersion,
-        'gpt-image-2.5-flare', 'low', '1280x720'
-    ])).digest('hex');
     const card = path.join(dir, '.video-title-card.jpg');
-    await fs.writeFile(card, 'legacy FFmpeg title card');
-    const cardStat = await fs.stat(card, {bigint: true});
-    await fs.writeFile(path.join(dir, '.video-title-card.json'), JSON.stringify({
-        key: oldKey, version: cardStat.ino + '-' + cardStat.mtimeNs + '-' + cardStat.size
-    }));
+    const legacy = Buffer.from('legacy FFmpeg title card');
+    await fs.writeFile(card, legacy);
+    await serveStoryIndex(slug, config);
+    assert.deepEqual((await serveListCover(slug, config, 'GET')).body, legacy);
+    assert.equal(requests, 0);
 
     // Library access alone is read-only and does not trigger an image request.
+    await fs.rm(card);
     assert.deepEqual((await serveListCover(slug, config, 'GET')).body, original);
     assert.equal(requests, 0);
     const pages = await Promise.all([serveStoryIndex(slug, config), serveStoryIndex(slug, config)]);
