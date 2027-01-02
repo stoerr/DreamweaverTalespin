@@ -10,7 +10,7 @@ const {handleRequest} = require('../storyserver/mapper');
 const {playlist, shortenSilences} = require('../storyserver/media');
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey,
-    titleCardPrompt, titleCardCacheKey, videoEncoderArgs, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
+    titleCardPrompt, videoEncoderArgs, chapterVideoArgs, concatVideoArgs} = require('../storyserver/video');
 const {importStoryFromExport} = require('../storyserver/storygen');
 const normalize = require('../docs/chapter-body');
 
@@ -69,6 +69,9 @@ test('atomic imports, normalized Markdown and canonical media links', async t =>
     await assert.rejects(fs.stat(path.join(dir, 'audio', '000.mp3')), {code: 'ENOENT'});
     assert.equal((await get('chapters/0.md')).status, 404);
     assert.ok((await get('feed.rss')).body.includes('length="0"'));
+    // The byte-range fixture represents a legacy recording with no source text.
+    // A real MP3 with a script is upgraded in the FFmpeg integration test.
+    await fs.rm(chapter);
     await fs.mkdir(path.join(dir, 'audio'));
     await fs.writeFile(path.join(dir, 'audio', '001.mp3'), 'abcdef');
     assert.ok((await get('feed.rss')).body.includes('url="' + link + '" length="6"'));
@@ -118,12 +121,18 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
         return ino + '-' + mtimeNs + '-' + size;
     };
     await fs.writeFile(path.join(dir, 'video-story.mp4'), 'abcdef');
+    await fs.writeFile(path.join(dir, 'video-story-kapitel.txt'), '00:00 Introduction\n');
     await fs.writeFile(path.join(dir, '.video-sources.json'), JSON.stringify({
         format: VIDEO_FORMAT_VERSION,
         outline: await version(path.join(dir, 'outline.json')),
         cover: await version(cover),
-        intro: introNarrationKey(bookIntro(outline, storyConfig, 'video-story'), storyConfig),
-        sources: [[await version(image), await version(audio)]]
+        titleCard: null,
+        title: bookIntro(outline, storyConfig, 'video-story').title,
+        introAudio: null,
+        introText: null,
+        subtitles: '',
+        language: outline.language || storyConfig.language || null,
+        sources: [[await version(image), await version(audio), null]]
     }));
     const videoCache = path.join(dir, '.video-sources.json');
     const currentSignature = await fs.readFile(videoCache, 'utf8');
@@ -142,6 +151,21 @@ test('video downloads are lazy, cache-aware and support byte ranges without admi
     const full = await req('video-story.mp4');
     assert.equal(full.status, 200);
     assert.equal(full.body, 'abcdef');
+    const chapters = await req('video-story-kapitel.txt');
+    assert.equal(chapters.headers['Content-Disposition'], 'attachment; filename="video-story-kapitel.txt"');
+    assert.equal(chapters.body, '00:00 Introduction\n');
+    assert.equal((await req('video-story.srt')).status, 404);
+    const subtitlePath = '/stories/video-story/video-story.srt';
+    const captionConfig = {...config, subtitleVenv: '.venv'};
+    const subtitleHead = await request(captionConfig, subtitlePath, 'HEAD');
+    assert.equal(subtitleHead.status, 200);
+    assert.equal(subtitleHead.headers['Content-Length'], undefined);
+    const captionText = '1\n00:00:00,000 --> 00:00:01,000\nIntroduction\n';
+    await fs.writeFile(path.join(dir, 'video-story.srt'), captionText);
+    // Serving an existing SRT does not require the MP4 to be current.
+    const subtitles = await request(captionConfig, subtitlePath);
+    assert.equal(subtitles.headers['Content-Disposition'], 'attachment; filename="video-story.srt"');
+    assert.equal(subtitles.body, captionText);
     const part = await req('video-story.mp4', 'GET', 'bytes=1-3');
     assert.equal(part.status, 206);
     assert.equal(part.body, 'bcd');
@@ -195,21 +219,15 @@ test('video encoding requires no drawtext and uses an OpenAI-edited title card',
     assert.ok(!preflight.join(' ').includes('drawtext'));
     assert.equal(preflight[preflight.indexOf('-c:v') + 1], 'libx264');
     assert.equal(preflight[preflight.indexOf('-c:a') + 1], 'aac');
-    const config = {imageModel: 'gpt-image-2.5-flare', imageQuality: 'low'};
     const intro = {title: 'Die zwölf Nächte', subtitle: 'Eine Geschichte', text: 'Not printed on the card'};
     assert.ok(titleCardPrompt(intro).endsWith(JSON.stringify({title: intro.title, subtitle: intro.subtitle})));
     assert.ok(!titleCardPrompt(intro).includes(intro.text));
     assert.ok(!titleCardPrompt({...intro, subtitle: ''}).includes('"subtitle"'));
-    const key = titleCardCacheKey(intro, 'cover-v1', config);
-    assert.equal(key, titleCardCacheKey({...intro, text: 'Changed description'}, 'cover-v1', config));
-    assert.notEqual(key, titleCardCacheKey(intro, 'cover-v2', config));
-    assert.notEqual(key, titleCardCacheKey({...intro, title: 'New title'}, 'cover-v1', config));
-    assert.notEqual(key, titleCardCacheKey(intro, 'cover-v1', {...config, imageQuality: 'medium'}));
     assert.ok(!chapterVideoArgs('edited-title-card.jpg', 'intro.pcm', 'intro.mp4', {intro: true}).join(' ').includes('drawtext'));
 });
 
 
-test('only the story list serves the current modified cover; missing or stale title cards use the original', async t => {
+test('only the story list serves an existing title card, with the original cover as fallback', async t => {
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-list-cover-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const config = {storiesDir, baseUrl: 'https://books.example/'};
@@ -222,17 +240,8 @@ test('only the story list serves the current modified cover; missing or stale ti
     const cover = path.join(dir, 'cover.jpg');
     await fs.writeFile(cover, 'original');
     assert.equal((await req('list-cover.jpg')).body, 'original');
-    const version = async file => {
-        const {ino, mtimeNs, size} = await fs.stat(file, {bigint: true});
-        return ino + '-' + mtimeNs + '-' + size;
-    };
-    const outline = JSON.parse(await fs.readFile(path.join(dir, 'outline.json'), 'utf8'));
-    const raw = JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8'));
-    const settings = {...raw, imageModel: 'gpt-image-2.5-flare', imageQuality: 'low'};
     const card = path.join(dir, '.video-title-card.jpg');
     await fs.writeFile(card, 'with-title');
-    const key = titleCardCacheKey(bookIntro(outline, settings, 'cover-story'), await version(cover), settings);
-    await fs.writeFile(path.join(dir, '.video-title-card.json'), JSON.stringify({key, version: await version(card)}));
     const list = await request(config, '/storyindex.html');
     assert.match(list.body, /\/stories\/cover-story\/list-cover\.jpg/);
     assert.equal((await req('list-cover.jpg')).body, 'with-title');
@@ -241,7 +250,7 @@ test('only the story list serves the current modified cover; missing or stale ti
     assert.equal(head.body, '');
     assert.equal((await req('cover.jpg')).body, 'original');
     await fs.writeFile(cover, 'new original cover');
-    assert.equal((await req('list-cover.jpg')).body, 'new original cover');
+    assert.equal((await req('list-cover.jpg')).body, 'with-title');
     assert.equal((await req('cover.jpg')).body, 'new original cover');
 });
 

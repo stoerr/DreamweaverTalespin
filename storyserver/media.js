@@ -3,6 +3,7 @@ const path = require('path');
 const {promisify} = require('util');
 const execFile = promisify(require('child_process').execFile);
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
+const {writeMp3Transcript} = require('./mp3-transcript');
 const filename = index => String(index).padStart(3, '0') + '.mp3';
 const MAX_PAUSE_SECONDS = 2;
 // Samples are normalized to [-1, 1). A break has no deviation greater
@@ -42,7 +43,16 @@ function audioResponse(file, method, range) {
 }
 
 async function runTool(command, args, cwd, timeout = 300000) {
-    await execFile(command, args, {cwd, timeout, killSignal: 'SIGKILL'});
+    const {stdout} = await execFile(command, args, {cwd, timeout, killSignal: 'SIGKILL'});
+    return stdout;
+}
+
+async function publishIfMissing(source, target) {
+    try {
+        await fs.promises.link(source, target);
+    } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+    }
 }
 
 let captionSupport;
@@ -127,19 +137,14 @@ function shortenSilences(pcm, onTrim = () => {}) {
     return Buffer.concat(pieces);
 }
 
-function mp3Args(input, output, index, config, {cover, illustration, copyAudio = false} = {}) {
-    const args = ['-nostdin', '-loglevel', 'error'];
-    if (!copyAudio) args.push('-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1');
-    args.push('-i', input);
+function mp3Args(input, output, index, config, {cover, illustration}) {
+    const args = ['-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', input];
     const images = [
         ...(cover ? [{file: cover, title: 'Book cover', type: 'Cover (front)'}] : []),
         ...(illustration ? [{file: illustration, title: 'Chapter illustration', type: 'Illustration'}] : [])
     ];
     for (const image of images) args.push('-i', image.file);
-    // Drop old APIC streams and replace them with the current artwork.
-    args.push('-map', '0:a:0', '-c:a', copyAudio ? 'copy' : 'libmp3lame');
-    if (!copyAudio) args.push('-q:a', '4');
-    args.push('-id3v2_version', '3');
+    args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', '4', '-id3v2_version', '3');
     for (const [i, image] of images.entries()) {
         args.push('-map', (i + 1) + ':v:0', '-c:v:' + i, 'copy', '-disposition:v:' + i, 'attached_pic',
             '-metadata:s:v:' + i, 'title=' + image.title, '-metadata:s:v:' + i, 'comment=' + image.type);
@@ -163,16 +168,16 @@ async function stageArtwork(dir, cover, illustration) {
     return artwork;
 }
 
-async function retagMp3(file, index, config, cover, illustration) {
-    const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-tags-'));
-    try {
-        const artwork = await stageArtwork(dir, cover, illustration);
-        const tagged = path.join(dir, 'tagged.mp3');
-        await runTool('ffmpeg', mp3Args(file, tagged, index, config, {...artwork, copyAudio: true}), dir);
+async function finishMp3(tagged, file, config, dir) {
+    if (!config.transcript?.text) {
         await fs.promises.rename(tagged, file);
-    } finally {
-        await fs.promises.rm(dir, {recursive: true, force: true});
+        return;
     }
+    const output = path.join(dir, 'transcript.mp3');
+    const {text, language, getCues} = config.transcript;
+    const cues = await getCues?.(tagged, dir);
+    await writeMp3Transcript(tagged, output, {text, language, cues});
+    await fs.promises.rename(output, file);
 }
 
 async function publishMp3(file, parts, index, config, cover, illustration) {
@@ -191,11 +196,11 @@ async function publishMp3(file, parts, index, config, cover, illustration) {
         await fs.promises.writeFile(path.join(dir, 'source.pcm'), pcm);
         const artwork = await stageArtwork(dir, cover, illustration);
         await runTool('ffmpeg', mp3Args('source.pcm', tagged, index, config, artwork), dir);
-        await fs.promises.rename(tagged, file);
+        await finishMp3(tagged, file, config, dir);
     } finally {
         await fs.promises.rm(dir, {recursive: true, force: true});
     }
 }
 
 module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage,
-    publishMp3, retagMp3, shortenSilences};
+    publishMp3, publishIfMissing, shortenSilences};

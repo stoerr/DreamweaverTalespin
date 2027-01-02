@@ -275,8 +275,9 @@ async function handleRequest(req, res, serverConfig) {
             return;
         }
 
-        if ((method === 'GET' || method === 'HEAD') && parts.length === 3 && parts[2] === slug + '.mp4') {
-            return sendResponse(res, await serveStoryVideo(slug, serverConfig, method, req.headers.range, res));
+        if ((method === 'GET' || method === 'HEAD') && parts.length === 3) {
+            const asset = new Map([[slug + '.mp4', 'video'], [slug + '-kapitel.txt', 'chapters'], [slug + '.srt', 'subtitles']]).get(parts[2]);
+            if (asset) return sendResponse(res, await serveStoryVideo(slug, serverConfig, method, req.headers.range, res, asset));
         }
         if ((method === 'GET' || method === 'HEAD') && parts.length === 4 && parts[2] === 'audio') {
             const match = /^(\d+)\.mp3$/.exec(parts[3]);

@@ -37,6 +37,8 @@ Setup
      MP3s include ID3v2.3 title, album, artist (author, default Dreamweaver Talespin) and track tags.
      The book cover and matching chapter illustration are embedded as pictures when available.
      Players may show only one picture. Artwork updates preserve encoded narration without re-encoding.
+     The original narration is embedded as USLT. When subtitleVenv is configured,
+     SYLT adds timing based on the MP3 itself. Existing MP3s are updated on download.
    - imageQuality and imageSize control newly generated artwork. Defaults are low and 1280x720 (width x height).
    - storiesDir  where stories are stored (default ./stories).
 
@@ -80,6 +82,20 @@ On a story page, open Story tools and choose Play video (MP4).
 Prepare all chapter illustrations first; missing chapter audio is synthesized as needed.
 The new tab waits for the server to render a 1280x720 H.264/AAC MP4. The video opens with the book cover, title and subtitle, with spoken title, subtitle and short description; missing cover art is generated as needed. The server always uses OpenAI image editing to add the title and subtitle to a separate cached cover image (the original cover is not modified). Older cached title cards and MP4s are regenerated lazily with the new rendering version. Each chapter starts with a two-second silent pause on its image. Intro narration and existing chapter audio are reused when possible.
 When rendering finishes, the browser plays the MP4; use the browser's save or download controls if needed. If the request times out, retry the same link; the render continues. One current MP4 is cached per story.
+The MP4 includes navigation chapters. The YouTube chapters link downloads timestamps
+to paste into the video description. FFmpeg and ffprobe must be on PATH.
+To enable a selectable subtitle track and SRT download, run these commands
+from the installation directory under the account that runs the server:
+
+    uv venv --managed-python --python 3.12 .venv
+    uv pip install --python .venv/bin/python 'faster-whisper>=1.2,<2'
+
+Set subtitleVenv=.venv in server.conf and restart the server. The path is
+relative to the installation directory. On the first subtitled render,
+the service downloads Whisper Small into its model cache. It
+uses local speech recognition for timing. Captions keep the narration script (or
+saved chapter text for older recordings), with estimated times between recognized
+matches. Upload the SRT separately in YouTube Studio.
 
 Audio introduction and archives
 -------------------------------
