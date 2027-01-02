@@ -3,6 +3,7 @@ const path = require('path');
 const {promisify} = require('util');
 const execFile = promisify(require('child_process').execFile);
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
+const {writeMp3Transcript} = require('./mp3-transcript');
 const filename = index => String(index).padStart(3, '0') + '.mp3';
 const MAX_PAUSE_SECONDS = 2;
 // Samples are normalized to [-1, 1). A break has no deviation greater
@@ -164,13 +165,25 @@ async function stageArtwork(dir, cover, illustration) {
     return artwork;
 }
 
+async function finishMp3(tagged, file, config, dir) {
+    if (!config.transcript?.text) {
+        await fs.promises.rename(tagged, file);
+        return;
+    }
+    const output = path.join(dir, 'transcript.mp3');
+    const {text, language, getCues} = config.transcript;
+    const cues = await getCues?.(tagged, dir);
+    await writeMp3Transcript(tagged, output, {text, language, cues});
+    await fs.promises.rename(output, file);
+}
+
 async function retagMp3(file, index, config, cover, illustration) {
     const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-tags-'));
     try {
         const artwork = await stageArtwork(dir, cover, illustration);
         const tagged = path.join(dir, 'tagged.mp3');
         await runTool('ffmpeg', mp3Args(file, tagged, index, config, {...artwork, copyAudio: true}), dir);
-        await fs.promises.rename(tagged, file);
+        await finishMp3(tagged, file, config, dir);
     } finally {
         await fs.promises.rm(dir, {recursive: true, force: true});
     }
@@ -192,7 +205,7 @@ async function publishMp3(file, parts, index, config, cover, illustration) {
         await fs.promises.writeFile(path.join(dir, 'source.pcm'), pcm);
         const artwork = await stageArtwork(dir, cover, illustration);
         await runTool('ffmpeg', mp3Args('source.pcm', tagged, index, config, artwork), dir);
-        await fs.promises.rename(tagged, file);
+        await finishMp3(tagged, file, config, dir);
     } finally {
         await fs.promises.rm(dir, {recursive: true, force: true});
     }

@@ -123,7 +123,8 @@ Responses:
 Responses:
 • GET streams audio/NNN.mp3. Track 000 is the same title/subtitle/short-description narration used by the video introduction, reusing its cached PCM; tracks 001 onward are chapters. A single byte range returns 206, an unsatisfiable range returns 416.
 • MP3s use ID3v2.3 with title, album (book title), artist (author, default Dreamweaver Talespin), and track number. Available book covers are embedded as APIC front-cover pictures and corresponding chapter images as APIC illustrations. Track 000 embeds the book cover and has track number 0. Players may display only one of the embedded pictures. Missing illustrations are not generated just for tagging.
-• Artwork or tag changes update cached MP3s by copying the encoded audio stream, without new narration or audio re-encoding. Existing audio with no available artwork can be served unchanged.
+• Track 000 and each chapter store available original narration in an ID3v2.3 USLT frame. With subtitleVenv configured, faster-whisper provides timing anchors from each MP3, and the same original words are stored as a timed SYLT transcription. The timestamps start at the beginning of that MP3. Tracks without a saved narration script use the available chapter text.
+• Artwork or transcript changes update cached MP3s by copying the encoded audio stream, without new narration or audio re-encoding. Timing for an existing recording is reused when only artwork changes.
 • HEAD returns headers only. Length is available once the MP3 exists; HEAD never synthesizes speech or updates tags.
 •	404 Not Found if {slug} or chapter index invalid.
 

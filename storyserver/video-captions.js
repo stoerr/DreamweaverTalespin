@@ -2,7 +2,17 @@ const fs = require('fs/promises');
 const path = require('path');
 const {runTool} = require('./media');
 
-async function transcribeVideo(python, files, language, dir, timeout) {
+// A model instance is memory-intensive. Share one transcription slot across
+// MP3 and MP4 requests on the story server.
+let transcriptionQueue = Promise.resolve();
+
+function transcribeVideo(python, files, language, dir, timeout) {
+    const job = transcriptionQueue.then(() => transcribe(python, files, language, dir, timeout));
+    transcriptionQueue = job.catch(() => {});
+    return job;
+}
+
+async function transcribe(python, files, language, dir, timeout) {
     const code = String(language || '').toLowerCase().split(/[-_]/)[0];
     await fs.writeFile(path.join(dir, 'transcription-input.json'), JSON.stringify({
         files, language: /^[a-z]{2}$/.test(code) ? code : null
@@ -134,6 +144,16 @@ function subtitleCues(tracks, timeline) {
     return cues;
 }
 
+async function mp3SubtitleCues(python, file, text, language, dir) {
+    const seconds = Number((await runTool('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
+        '-of', 'default=noprint_wrappers=1:nokey=1', file], dir)).trim());
+    const end = Math.round(seconds * 1000);
+    if (!Number.isSafeInteger(end) || end <= 0 || end > 0xffffffff) throw new Error('Invalid MP3 duration for timed text');
+    const timeout = Math.min(2_147_483_647, 600_000 + 3 * end);
+    const tracks = await transcribeVideo(python, [file], language, dir, timeout);
+    return tracks[0].length ? subtitleCues(tracks, [{start: 0, end, text}]) : [];
+}
+
 function clock(ms) {
     const seconds = Math.floor(ms / 1000);
     return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
@@ -184,4 +204,4 @@ function youtubeChapters(timeline) {
     return note + groups.map(({start, title}) => clock(start).replace(/^00:/, '') + ' ' + title).join('\n') + '\n';
 }
 
-module.exports = {transcribeVideo, chapterTimeline, chapterMetadata, youtubeChapters, srt};
+module.exports = {transcribeVideo, mp3SubtitleCues, chapterTimeline, chapterMetadata, youtubeChapters, srt};

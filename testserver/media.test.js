@@ -69,6 +69,9 @@ test('atomic imports, normalized Markdown and canonical media links', async t =>
     await assert.rejects(fs.stat(path.join(dir, 'audio', '000.mp3')), {code: 'ENOENT'});
     assert.equal((await get('chapters/0.md')).status, 404);
     assert.ok((await get('feed.rss')).body.includes('length="0"'));
+    // The byte-range fixture represents a legacy recording with no source text.
+    // A real MP3 with a script is upgraded in the FFmpeg integration test.
+    await fs.rm(chapter);
     await fs.mkdir(path.join(dir, 'audio'));
     await fs.writeFile(path.join(dir, 'audio', '001.mp3'), 'abcdef');
     assert.ok((await get('feed.rss')).body.includes('url="' + link + '" length="6"'));

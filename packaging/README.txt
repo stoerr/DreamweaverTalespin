@@ -37,6 +37,8 @@ Setup
      MP3s include ID3v2.3 title, album, artist (author, default Dreamweaver Talespin) and track tags.
      The book cover and matching chapter illustration are embedded as pictures when available.
      Players may show only one picture. Artwork updates preserve encoded narration without re-encoding.
+     The original narration is embedded as USLT. When subtitleVenv is configured,
+     SYLT adds timing based on the MP3 itself. Existing MP3s are updated on download.
    - imageQuality and imageSize control newly generated artwork. Defaults are low and 1280x720 (width x height).
    - storiesDir  where stories are stored (default ./stories).
 

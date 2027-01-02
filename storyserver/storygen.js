@@ -1,10 +1,11 @@
 const fs = require('fs');
 const path = require('path');
-const {randomBytes} = require('crypto');
+const {createHash, randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
 const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3, retagMp3} = require('./media');
 const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
     checkVideoEncoder, publishVideo} = require('./video');
+const {mp3SubtitleCues} = require('./video-captions');
 const normalizeChapterBody = require('../docs/chapter-body');
 const BookOutline = require('../docs/book-outline');
 const STORY_OUTLINE_SCHEMA = require('../docs/schemas/story-outline.schema.json');
@@ -528,55 +529,94 @@ async function readOptionalJson(file) {
     });
 }
 
+async function chapterNarrationText(paths, index, outline) {
+    try {
+        return (await readChapter(paths, index, outline)).replace(/^# /, '');
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+function recordedIntroKey(recording) {
+    if (recording?.introKey) return recording.introKey;
+    try {
+        return JSON.parse(recording?.narration || 'null')?.key;
+    } catch {
+        return null;
+    }
+}
+
 async function ensureAudio(index, slug, paths, outline, config) {
     const file = paths.audioFile(index);
     return generateOnce('audio:' + paths.base + ':' + index, async () => {
         await ensureDir(paths.audioDir);
         const previous = await readOptionalJson(paths.audioArtworkCache(index));
         const existing = await getImageVersion(file);
+        const recording = previous?.version === existing ? previous : null;
         const intro = index === 0 ? bookIntro(outline, config, slug) : null;
         // Keep the text used to synthesize this recording when replacing only its tags.
-        let narrationText = previous?.version === existing ? previous.narrationText : undefined;
+        let narrationText = recording?.narrationText;
         const metadata = {...config, title: outline.title || config.title || slug,
             trackTitle: index === 0 ? (intro.title + ' - Introduction') :
                 (outline.chapters[index - 1].chaptertitle || outline.chapters[index - 1].title || 'Chapter ' + index)};
-        let narration = null;
-        if (index === 0) {
-            const introKey = introNarrationKey(intro, config);
-            await ensureVideoIntro(slug, paths, config, {intro, introKey});
-            narration = JSON.stringify({key: introKey, version: await getImageVersion(paths.videoIntroAudio)});
-        }
-        const encode = !existing || (index === 0 && previous?.narration !== narration);
+        const introKey = intro ? introNarrationKey(intro, config) : null;
+        const previousIntroKey = intro ? recordedIntroKey(recording) : null;
+        const encode = !existing || Boolean(previousIntroKey && previousIntroKey !== introKey);
         let artwork = await audioArtwork(paths, index);
-        const cacheKey = () => JSON.stringify({format: 1, artwork: artwork.versions,
-            title: metadata.trackTitle, album: metadata.title, artist: metadata.author || ''});
-        if (!encode && previous?.key === cacheKey() && previous.version === existing) return;
-        // Legacy MP3s without available artwork can be served unchanged.
-        if (!encode && !previous && !artwork.cover && !artwork.illustration) return;
+        let buffers;
         if (encode) {
             // Detect missing tooling before incurring generation charges.
             await runTool('ffmpeg', ['-version'], paths.audioDir);
             if (!artwork.cover) backgroundGenerateCover(slug, paths, config, outline);
-            let buffers;
             if (index === 0) {
+                await ensureVideoIntro(slug, paths, config, {intro, introKey});
                 buffers = [await fs.promises.readFile(paths.videoIntroAudio)];
+                narrationText = intro.text;
             } else {
                 if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
-                narrationText = (await readChapter(paths, index, outline)).replace(/^# /, '');
+                narrationText = await chapterNarrationText(paths, index, outline);
+                if (!narrationText) throw new Error('Missing narration text for chapter ' + index);
                 logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
                 buffers = await textToSpeech(narrationText, {model: config.ttsModel, voice: config.voice,
                     instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
             }
             // Artwork may have finished generating while narration was prepared.
             artwork = await audioArtwork(paths, index);
+        }
+
+        const text = narrationText ?? (intro ? intro.text : await chapterNarrationText(paths, index, outline));
+        const language = outline.language || config.language;
+        const textKey = text?.trim() ? createHash('sha256').update(JSON.stringify([text, language])).digest('hex') : null;
+        const python = textKey ? config.subtitlePython : '';
+        const cacheKey = JSON.stringify({format: 2, artwork: artwork.versions,
+            title: metadata.trackTitle, album: metadata.title, artist: metadata.author || '', textKey, python});
+        if (!encode && recording?.key === cacheKey) return;
+        // A legacy recording can lack both the original text and the artwork.
+        if (!encode && !recording && !textKey && !artwork.cover && !artwork.illustration) return;
+
+        const cachedTiming = recording?.timing;
+        let timing = !encode && cachedTiming?.textKey === textKey &&
+            (!python || cachedTiming.python === python) ? cachedTiming : null;
+        if (textKey) {
+            metadata.transcript = {text, language, async getCues(tagged, dir) {
+                if (!timing && python) {
+                    logInfo('Aligning MP3 transcript for track ' + index + ' of story ' + slug);
+                    const cues = await mp3SubtitleCues(python, tagged, text, language, dir);
+                    timing = {textKey, python, cues};
+                }
+                return timing?.cues;
+            }};
+        }
+        if (encode) {
             await publishMp3(file, buffers, index, metadata, artwork.cover, artwork.illustration);
             logInfo('Finished audio for track ' + index + ' of story ' + slug);
         } else {
-            logInfo('Updating MP3 artwork for track ' + index + ' of story ' + slug);
+            logInfo('Updating MP3 tags for track ' + index + ' of story ' + slug);
             await retagMp3(file, index, metadata, artwork.cover, artwork.illustration);
         }
         await writeFileAtomic(paths.audioArtworkCache(index), JSON.stringify({
-            key: cacheKey(), version: await getImageVersion(file), narration, narrationText
+            key: cacheKey, version: await getImageVersion(file), introKey, narrationText, timing
         }), 'utf8');
     });
 }
@@ -1400,6 +1440,7 @@ function ensureStoryVideo(slug, paths, config) {
             await checkVideoEncoder(paths.base, config.subtitlePython);
             if (!initial.coverVersion) await ensureCover(slug, paths, config, outline);
             await ensureAudio(0, slug, paths, outline, config);
+            await ensureVideoIntro(slug, paths, config, initial);
             for (let i = 1; i <= outline.chapters.length; i++) {
                 await ensureAudio(i, slug, paths, outline, config);
                 logInfo('Video audio ready for chapter ' + i + '/' + outline.chapters.length + ' of ' + slug);
@@ -1415,7 +1456,7 @@ function ensureStoryVideo(slug, paths, config) {
                 for (const [i, chapter] of sources.chapters.entries()) {
                     if (chapter.text !== undefined) continue;
                     if (chapter.textVersion) {
-                        chapter.text = (await readChapter(paths, i + 1, currentOutline)).replace(/^# /, '');
+                        chapter.text = await chapterNarrationText(paths, i + 1, currentOutline);
                     } else {
                         logInfo('No source text for video subtitles in chapter ' + (i + 1) + ' of ' + slug);
                     }

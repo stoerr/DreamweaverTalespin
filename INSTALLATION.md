@@ -160,7 +160,14 @@ Missing illustrations are not generated solely for tagging. Track 000 reuses the
 and embeds the book cover. Old audio ZIPs are rebuilt automatically to include the intro and updated tags.
 The old chapters/*.mp3 URLs are retired.
 
-Existing chapter Markdown is normalized on read. Cached narration is reused; MP3 artwork tags and ZIPs refresh when their sources change. Cached EPUBs are reused.
+MP3s also store the original narration in the ID3v2.3 USLT tag. Older recordings without a saved
+script use the available chapter text. With `subtitleVenv` configured, SYLT adds timestamps based on
+each MP3's audio, including the intro. A compatible player can show the transcript in its lyrics view.
+Existing MP3s and ZIPs update on download without re-encoding the narration. The initial timing pass
+can delay the first download.
+
+Existing chapter Markdown is normalized on read. Cached narration is reused. MP3 tags and ZIPs
+refresh when their sources change. Cached EPUBs are reused.
 To regenerate an affected download, move it and dependent archives aside while the server is stopped.
 Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
 

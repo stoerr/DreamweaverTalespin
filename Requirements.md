@@ -65,7 +65,9 @@ background.
   seconds to two seconds, including across segment boundaries.
   Log the original offset, duration and amount removed; preserve existing MP3 narration without re-encoding when updating tags.
 - MP3s carry ID3v2.3 title, album, artist and track tags, plus available book-cover and corresponding chapter-illustration pictures.
-  Refresh embedded artwork in cached MP3s without regenerating or re-encoding speech.
+  Embed the original narration text in USLT for the intro and chapter tracks. With local transcription configured,
+  add SYLT using the same text and timing aligned to the MP3 itself. Upgrade existing files without
+  regenerating or re-encoding speech, and reuse timing when only artwork changes.
   Expose the video's title/subtitle/short-description narration as audio/000.mp3 with track number 0 and book-cover art.
   Reuse the cached video-introduction narration, and include 000.mp3 first in audio playlists, RSS and the all-audio ZIP.
   M3U playlists use relative filenames (000.mp3, 001.mp3, etc.) for both HTTP access and ZIP downloads.

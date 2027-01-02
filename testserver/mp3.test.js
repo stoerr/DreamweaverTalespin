@@ -11,7 +11,7 @@ const media = require('../storyserver/media');
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const toolsAvailable = ['ffmpeg', 'ffprobe'].every(tool => spawnSync(tool, ['-version'], {stdio: 'ignore'}).status === 0);
 
-test('MP3 ID3 tags contain cover and chapter pictures; retagging preserves encoded audio', {skip: !toolsAvailable}, async t => {
+test('MP3s embed artwork and ID3v2.3 transcripts without re-encoding existing audio', {skip: !toolsAvailable}, async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-mp3-tags-'));
     t.after(() => fs.rm(dir, {recursive: true, force: true}));
     const cover = path.join(dir, 'cover.jpg');
@@ -42,30 +42,76 @@ test('MP3 ID3 tags contain cover and chapter pictures; retagging preserves encod
     const audioHash = async () => (await execFile('ffmpeg', ['-nostdin', '-v', 'error', '-i', file,
         '-map', '0:a:0', '-c:a', 'copy', '-f', 'hash', '-hash', 'sha256', '-'])).stdout;
     const before = await audioHash();
-    // Removing an illustration replaces the old APIC frames instead of accumulating them.
-    await media.retagMp3(file, 3, config, cover, null);
+    const chapterText = '„Ein Hörbuch.“\n\nFür alle.';
+    const cues = [{start: 20, lines: ['„Ein Hörbuch.“']}, {start: 170, lines: ['Für alle.']}];
+    const transcript = {text: chapterText, language: 'de-DE', getCues: async () => cues};
+    // Upgrade an old MP3 without text and replace the old artwork at the same time.
+    await media.retagMp3(file, 3, {...config, transcript}, cover, null);
     assert.equal(await audioHash(), before);
-    assert.equal((await probe(file)).streams.filter(stream => stream.codec_type === 'video').length, 1);
+    const updated = await probe(file);
+    assert.equal(updated.streams.filter(stream => stream.codec_type === 'video').length, 1);
+    assert.ok(Object.entries(updated.format.tags).some(([tag, value]) => tag.startsWith('lyrics') && value === chapterText));
+    const readFrames = async mp3 => {
+        const data = await fs.readFile(mp3);
+        const frames = [];
+        for (let offset = 10; data[offset] > 0 && offset + 10 <= data.length;) {
+            const name = data.toString('ascii', offset, offset + 4);
+            const end = offset + 10 + data.readUInt32BE(offset + 4);
+            frames.push({name, body: data.subarray(offset + 10, end)});
+            offset = end;
+        }
+        return frames;
+    };
+    const timed = (await readFrames(file)).find(item => item.name === 'SYLT').body;
+    assert.deepEqual(timed.subarray(0, 6), Buffer.of(1, 100, 101, 117, 2, 2)); // UTF-16, deu, ms, transcription.
+    const decoded = [];
+    let offset = 6 + Buffer.byteLength('\uFEFFNarration\0', 'utf16le');
+    while (offset < timed.length) {
+        let end = offset;
+        while (timed.readUInt16LE(end) !== 0) end += 2;
+        decoded.push({text: timed.toString('utf16le', offset + 2, end), start: timed.readUInt32BE(end + 2)});
+        offset = end + 6;
+    }
+    assert.deepEqual(decoded, [{text: '„Ein Hörbuch.“\n', start: 20}, {text: 'Für alle.\n', start: 170}]);
+    // Replacing the tags removes the previous transcript rather than accumulating copies.
+    const revisedText = 'Ein anderer Text.';
+    const revised = {text: revisedText, language: 'de', getCues: async () => [{start: 20, lines: [revisedText]}]};
+    await media.retagMp3(file, 3, {...config, transcript: revised}, cover, illustration);
+    assert.equal(await audioHash(), before);
+    assert.deepEqual((await readFrames(file)).filter(item => /^(USLT|SYLT)$/.test(item.name)).map(item => item.name),
+        ['USLT', 'SYLT']);
+    const lyrics = Object.entries((await probe(file)).format.tags).filter(([tag]) => tag.startsWith('lyrics'));
+    assert.deepEqual(lyrics.map(([, value]) => value), [revisedText]);
     const intro = path.join(dir, '000.mp3');
-    await media.publishMp3(intro, [Buffer.alloc(SAMPLE_RATE / 2)], 0, {title: 'A Book'}, cover);
+    const introText = 'A Book\n\nAn introduction.';
+    await media.publishMp3(intro, [Buffer.alloc(SAMPLE_RATE / 2)], 0,
+        {title: 'A Book', transcript: {text: introText, language: 'en'}}, cover);
     const introData = await probe(intro);
     assert.equal(introData.format.tags.track, '0');
     assert.equal(introData.format.tags.title, 'A Book - Introduction');
+    assert.ok(Object.entries(introData.format.tags).some(([tag, value]) => tag.startsWith('lyrics') && value === introText));
 });
 
 test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork updates do not synthesize speech', async t => {
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-audio-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const openai = require('../storyserver/openai');
-    const encodes = [], retags = [], archives = [], speech = [];
+    const encodes = [], retags = [], archives = [], speech = [], timings = [];
+    const captions = require('../storyserver/video-captions');
+    t.mock.method(captions, 'mp3SubtitleCues', async (python, file, text) => {
+        timings.push({python, text});
+        return [{start: 0, lines: [text]}];
+    });
     t.mock.method(openai, 'textToSpeech', async text => { speech.push(text); return [Buffer.alloc(24)]; });
     t.mock.method(openai, 'generateImage', async () => { throw new Error('No image generation in this test'); });
     t.mock.method(media, 'publishMp3', async (file, parts, index, config, cover, illustration) => {
         encodes.push({index, cover, illustration, parts});
+        await config.transcript?.getCues(file, path.dirname(file));
         await fs.writeFile(file, 'encoded-' + index + '-' + encodes.length);
     });
     t.mock.method(media, 'retagMp3', async (file, index, config, cover, illustration) => {
         retags.push({index, cover, illustration});
+        await config.transcript?.getCues(file, path.dirname(file));
         await fs.writeFile(file, 'retagged-' + index + '-' + retags.length);
     });
     t.mock.method(media, 'runTool', async (tool, args) => {
@@ -77,7 +123,7 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     });
     // Capture mocked dependencies before loading the request handler.
     const {importStoryFromExport, serveChapterAudio, serveZip, servePlaylist, serveFeed} = require('../storyserver/storygen');
-    const config = {storiesDir, baseUrl: 'https://books.example/'};
+    const config = {storiesDir, baseUrl: 'https://books.example/', subtitlePython: '/fixture/python'};
     const slug = 'audio-book';
     await importStoryFromExport(slug, {version: 1, storyState: {
         storyTitle: 'A Book', storySubtitle: 'A Subtitle', storyDescription: 'A short description.',
@@ -123,6 +169,8 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     assert.equal(encodes[0].cover, cover);
     assert.equal(retags.length, 1);
     assert.deepEqual(retags[0], {index: 1, cover, illustration});
+    assert.equal(timings[0].text, intro.text);
+    assert.match(timings[1].text, /Existing chapter\./);
     assert.deepEqual(speech, []);
     assert.equal(await consume(await serveZip(slug, config)), 'archive-1');
     assert.equal(archives.length, 1);
@@ -143,6 +191,7 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     assert.equal(await consume(await serveZip(slug, config)), 'archive-2');
     assert.equal(retags.length, 2);
     assert.equal(encodes.length, 1);
+    assert.equal(timings.length, 2, 'artwork updates reuse MP3 timing');
     // Metadata changes regenerate only the introduction using the new shared narration.
     outline.description = 'Updated short description.';
     await fs.writeFile(path.join(dir, 'outline.json'), JSON.stringify(outline));
@@ -165,4 +214,13 @@ test('intro MP3 reuses video narration, ZIP includes 000 first, and artwork upda
     assert.notEqual(retagged.version, recording.version);
     assert.equal(retagged.narrationText, recording.narrationText);
     assert.equal(speech.length, 2);
+
+    // Migrate a legacy 000.mp3 whose manifest and reusable PCM are missing.
+    await fs.rm(path.join(audioDir, '.000-artwork.json'));
+    await fs.rm(raw);
+    await consume(await serveChapterAudio(slug, 0, config, 'GET', 'bytes=0-6'), 206);
+    assert.equal(encodes.length, 3);
+    assert.equal(speech.length, 2);
+    assert.equal(retags.at(-1).index, 0);
+    assert.ok(timings.at(-1).text.includes('Updated short description.'));
 });
