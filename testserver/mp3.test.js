@@ -77,7 +77,7 @@ test('new MP3s embed artwork and ID3v2.3 transcripts', {skip: !toolsAvailable}, 
     assert.ok(Object.entries(introData.format.tags).some(([tag, value]) => tag.startsWith('lyrics') && value === introText));
 });
 
-test('missing audio and archives are created while existing files are reused', async t => {
+test('new audio ZIPs include available covers while existing files are reused', async t => {
     const storiesDir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-audio-'));
     t.after(() => fs.rm(storiesDir, {recursive: true, force: true}));
     const openai = require('../storyserver/openai');
@@ -98,8 +98,11 @@ test('missing audio and archives are created while existing files are reused', a
         if (args.includes('-version') || args.includes('-v')) return;
         assert.equal(tool, 'zip');
         assert.deepEqual(args.slice(0, 3), ['-q', '-0', '-j']);
-        archives.push({entries: args.slice(4).map(file => path.basename(file)),
-            playlist: await fs.readFile(args.at(-1), 'utf8')});
+        const inputs = args.slice(4);
+        const coverInput = inputs.find(file => path.basename(file) === 'cover.jpg');
+        archives.push({entries: inputs.map(file => path.basename(file)),
+            playlist: await fs.readFile(inputs.find(file => file.endsWith('.m3u')), 'utf8'),
+            cover: coverInput && await fs.readFile(coverInput, 'utf8')});
         await fs.writeFile(args[3], 'archive-' + archives.length);
     });
     // Capture mocked dependencies before loading the request handler.
@@ -151,7 +154,9 @@ test('missing audio and archives are created while existing files are reused', a
     await fs.rm(archive);
     await fs.writeFile(playlistFile, 'legacy playlist');
     assert.equal(await consume(await serveZip(slug, config)), 'archive-1');
-    assert.deepEqual(archives[0].entries, ['000.mp3', '001.mp3', slug + '.m3u']);
+    assert.deepEqual(archives[0].entries, ['000.mp3', '001.mp3', slug + '.m3u', 'cover.jpg']);
+    assert.equal(archives[0].cover, 'book cover');
+    await assert.rejects(fs.stat(path.join(audioDir, 'cover.jpg')), {code: 'ENOENT'});
     assert.equal(encodes.length, 1);
     assert.equal(encodes[0].index, 0);
     assert.deepEqual(encodes[0].parts, [pcm]);
@@ -170,6 +175,7 @@ test('missing audio and archives are created while existing files are reused', a
     assert.equal(await consume(await serveChapterAudio(slug, 0, config, 'GET', 'bytes=0-6'), 206), 'encoded');
     assert.equal(encodes.length, 1);
     await fs.writeFile(illustration, 'replacement chapter illustration');
+    await fs.rm(cover);
     assert.equal((await serveChapterAudio(slug, 1, config, 'HEAD')).statusCode, 200);
     outline.description = 'Updated short description.';
     await fs.writeFile(path.join(dir, 'outline.json'), JSON.stringify(outline));
@@ -180,6 +186,12 @@ test('missing audio and archives are created while existing files are reused', a
     assert.equal(encodes.length, 1);
     assert.equal(timings.length, 1);
     assert.deepEqual(speech, []);
+
+    await fs.rm(archive);
+    assert.equal(await consume(await serveZip(slug, config)), 'archive-2');
+    assert.deepEqual(archives[1].entries, ['000.mp3', '001.mp3', slug + '.m3u']);
+    assert.equal(archives[1].cover, undefined);
+    await fs.writeFile(cover, 'book cover');
 
     await fs.rm(path.join(audioDir, '000.mp3'));
     await consume(await serveChapterAudio(slug, 0, config, 'GET', 'bytes=0-6'), 206);

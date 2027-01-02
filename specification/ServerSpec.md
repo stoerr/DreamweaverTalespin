@@ -155,7 +155,7 @@ Responses:
 • GET /stories/{slug}/audio/{slug}.zip
 
 Responses:
-• 200 OK + application/zip: an existing archive is served as stored. A new archive contains a relative playlist, 000.mp3 (Introduction) first, and all chapter MP3 files (001.mp3, 002.mp3, …). The build uses a playlist from the current outline and saves a separate copy only if the playlist file is missing.
+• 200 OK + application/zip: an existing archive is served as stored. A new archive contains a relative playlist, 000.mp3 (Introduction) first, and all chapter MP3 files (001.mp3, 002.mp3, …), and the available book cover as cover.jpg at the archive root. The build uses a playlist from the current outline and saves a separate copy only if the playlist file is missing.
 • 404 Not Found if {slug} or config.json missing.
 
 2.8 Cover image

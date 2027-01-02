@@ -677,7 +677,15 @@ async function ensureZip(slug, paths, storyConfig) {
             const stagedPlaylist = path.join(staging, path.basename(paths.playlistFile));
             const archive = path.join(staging, path.basename(paths.zipFile));
             await fs.promises.writeFile(stagedPlaylist, playlist(outline), 'utf8');
-            await runTool('zip', ['-q', '-0', '-j', archive, ...names, stagedPlaylist], paths.audioDir);
+            const inputs = [...names, stagedPlaylist];
+            const stagedCover = path.join(staging, 'cover.jpg');
+            try {
+                await fs.promises.copyFile(paths.cover, stagedCover);
+                inputs.push(stagedCover);
+            } catch (error) {
+                if (error.code !== 'ENOENT') throw error;
+            }
+            await runTool('zip', ['-q', '-0', '-j', archive, ...inputs], paths.audioDir);
             await publishIfMissing(stagedPlaylist, paths.playlistFile);
             await publishIfMissing(archive, paths.zipFile);
             return paths.zipFile;

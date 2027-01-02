@@ -151,23 +151,19 @@ Set `baseUrl` to the address reachable by your player. The fallback is http://lo
 The HTTP playlist at `/stories/<slug>/audio/<slug>.m3u` uses relative filenames: `000.mp3`
 (the video introduction), followed by `001.mp3`, `002.mp3`, and so on. They refer to files
 in the same audio directory as the playlist. The ZIP includes the same relative playlist
-and all MP3s. The RSS feed uses full URLs built from `baseUrl`.
+and all MP3s, plus the available book cover as `cover.jpg` at the archive root. The RSS feed
+uses full URLs built from `baseUrl`.
 
 MP3s contain ID3v2.3 title, album, artist and track tags. Available book covers and chapter
 illustrations are embedded directly as front-cover and illustration pictures; players may display
-only one picture. Cached MP3 artwork is refreshed without regenerating or re-encoding narration.
-Missing illustrations are not generated solely for tagging. Track 000 reuses the cached video intro
-and embeds the book cover. Old audio ZIPs are rebuilt automatically to include the intro and updated tags.
+only one picture. Track 000 reuses the saved video introduction and embeds the available book cover.
 The old chapters/*.mp3 URLs are retired.
 
-MP3s also store the original narration in the ID3v2.3 USLT tag. Older recordings without a saved
-script use the available chapter text. With `subtitleVenv` configured, SYLT adds timestamps based on
-each MP3's audio, including the intro. A compatible player can show the transcript in its lyrics view.
-Existing MP3s and ZIPs update on download without re-encoding the narration. The initial timing pass
-can delay the first download.
+New MP3s also store the available original narration in the ID3v2.3 USLT tag. With `subtitleVenv`
+configured, SYLT adds timestamps based on each MP3's audio, including the intro. A compatible
+player can show the transcript in its lyrics view. The timing pass can delay initial generation.
 
-Existing chapter Markdown is normalized on read. Cached narration is reused. MP3 tags and ZIPs
-refresh when their sources change. Cached EPUBs are reused.
+Existing chapter Markdown is normalized on read. Existing MP3s, ZIPs, and EPUBs are served as stored.
 To regenerate an affected download, move it and dependent archives aside while the server is stopped.
 Recreating an MP3 incurs speech generation charges. Restart the server after installing the new distribution.
 
