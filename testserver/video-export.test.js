@@ -41,7 +41,7 @@ test('subtitle wording comes entirely from the script despite recognition substi
     assert.doesNotMatch(srt, /sang|plötzlich|hund/);
 });
 
-test('rendered MP4 carries chapters and the same captions as its SRT download', {skip: !toolsAvailable}, async t => {
+test('MP4 rebuilds with current chapters and captions while preserving existing companion exports', {skip: !toolsAvailable}, async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'weaver-video-export-'));
     t.after(() => fs.rm(dir, {recursive: true, force: true}));
     t.mock.method(captions, 'transcribeVideo', async (_python, files) => {
@@ -58,12 +58,14 @@ test('rendered MP4 carries chapters and the same captions as its SRT download', 
     await fs.writeFile(file('intro.pcm'), Buffer.alloc(48000));
     await runTool('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono',
         '-t', '1', '-c:a', 'libmp3lame', 'audio.mp3'], dir);
+    const render = (title, text) => publishVideo(file('book.mp4'),
+        [{image: file('cover.jpg'), audio: file('audio.mp3'), title, text}], {
+            title: 'Book', intro: {audio: file('intro.pcm'), titleCard: file('cover.jpg'), text: 'Intro.'},
+            chaptersFile: file('book-kapitel.txt'), subtitlesFile: file('book.srt'), python: 'fixture',
+            onProgress() {}, async beforePublish() {}
+        });
     const title = 'Chapter #1; part=one';
-    await publishVideo(file('book.mp4'), [{image: file('cover.jpg'), audio: file('audio.mp3'), title, text: 'Chapter One.'}], {
-        title: 'Book', intro: {audio: file('intro.pcm'), titleCard: file('cover.jpg'), text: 'Intro.'},
-        chaptersFile: file('book-kapitel.txt'), subtitlesFile: file('book.srt'), python: 'fixture',
-        onProgress() {}, async beforePublish() {}
-    });
+    await render(title, 'Chapter One.');
     const mp4 = JSON.parse(await runTool('ffprobe', ['-v', 'error', '-show_chapters', '-show_streams', '-of', 'json', 'book.mp4'], dir));
     assert.deepEqual(mp4.chapters.map(chapter => chapter.tags.title), ['Introduction', title]);
     assert.ok(mp4.streams.some(stream => stream.codec_name === 'mov_text'));
@@ -73,7 +75,13 @@ test('rendered MP4 carries chapters and the same captions as its SRT download', 
     assert.match(srt, /00:00:00,100 --> 00:00:00,500\nIntro\./);
     assert.ok(srt.includes('00:00:03,' + String(chapterStartMs - 900).padStart(3, '0') + ' -->'));
     assert.match(srt, /Chapter One\./);
-    const embedded = await runTool('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', 'book.mp4', '-map', '0:s:0', '-f', 'srt', '-'], dir);
-    assert.equal(embedded.trim(), srt.trim());
-    assert.match(await fs.readFile(file('book-kapitel.txt'), 'utf8'), /00:00 Introduction \/ Chapter #1/);
+    const embedded = () => runTool('ffmpeg', ['-nostdin', '-loglevel', 'error', '-i', 'book.mp4', '-map', '0:s:0', '-f', 'srt', '-'], dir);
+    assert.equal((await embedded()).trim(), srt.trim());
+    const chapterList = await fs.readFile(file('book-kapitel.txt'), 'utf8');
+    assert.match(chapterList, /00:00 Introduction \/ Chapter #1/);
+
+    await render('A new chapter title', 'Chapter Two.');
+    assert.match(await embedded(), /Chapter Two\./);
+    assert.equal(await fs.readFile(file('book.srt'), 'utf8'), srt);
+    assert.equal(await fs.readFile(file('book-kapitel.txt'), 'utf8'), chapterList);
 });

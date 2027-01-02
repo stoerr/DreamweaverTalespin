@@ -47,6 +47,14 @@ async function runTool(command, args, cwd, timeout = 300000) {
     return stdout;
 }
 
+async function publishIfMissing(source, target) {
+    try {
+        await fs.promises.link(source, target);
+    } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+    }
+}
+
 let captionSupport;
 function canRenderImageCaption() {
     if (!captionSupport) {
@@ -129,19 +137,14 @@ function shortenSilences(pcm, onTrim = () => {}) {
     return Buffer.concat(pieces);
 }
 
-function mp3Args(input, output, index, config, {cover, illustration, copyAudio = false} = {}) {
-    const args = ['-nostdin', '-loglevel', 'error'];
-    if (!copyAudio) args.push('-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1');
-    args.push('-i', input);
+function mp3Args(input, output, index, config, {cover, illustration}) {
+    const args = ['-nostdin', '-loglevel', 'error', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', input];
     const images = [
         ...(cover ? [{file: cover, title: 'Book cover', type: 'Cover (front)'}] : []),
         ...(illustration ? [{file: illustration, title: 'Chapter illustration', type: 'Illustration'}] : [])
     ];
     for (const image of images) args.push('-i', image.file);
-    // Drop old APIC streams and replace them with the current artwork.
-    args.push('-map', '0:a:0', '-c:a', copyAudio ? 'copy' : 'libmp3lame');
-    if (!copyAudio) args.push('-q:a', '4');
-    args.push('-id3v2_version', '3');
+    args.push('-map', '0:a:0', '-c:a', 'libmp3lame', '-q:a', '4', '-id3v2_version', '3');
     for (const [i, image] of images.entries()) {
         args.push('-map', (i + 1) + ':v:0', '-c:v:' + i, 'copy', '-disposition:v:' + i, 'attached_pic',
             '-metadata:s:v:' + i, 'title=' + image.title, '-metadata:s:v:' + i, 'comment=' + image.type);
@@ -177,18 +180,6 @@ async function finishMp3(tagged, file, config, dir) {
     await fs.promises.rename(output, file);
 }
 
-async function retagMp3(file, index, config, cover, illustration) {
-    const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-tags-'));
-    try {
-        const artwork = await stageArtwork(dir, cover, illustration);
-        const tagged = path.join(dir, 'tagged.mp3');
-        await runTool('ffmpeg', mp3Args(file, tagged, index, config, {...artwork, copyAudio: true}), dir);
-        await finishMp3(tagged, file, config, dir);
-    } finally {
-        await fs.promises.rm(dir, {recursive: true, force: true});
-    }
-}
-
 async function publishMp3(file, parts, index, config, cover, illustration) {
     const dir = await fs.promises.mkdtemp(path.join(path.dirname(file), '.audio-'));
     try {
@@ -212,4 +203,4 @@ async function publishMp3(file, parts, index, config, cover, illustration) {
 }
 
 module.exports = {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage,
-    publishMp3, retagMp3, shortenSilences};
+    publishMp3, publishIfMissing, shortenSilences};

@@ -1,6 +1,6 @@
 const fs = require('fs/promises');
 const path = require('path');
-const {runTool} = require('./media');
+const {runTool, publishIfMissing} = require('./media');
 const {SAMPLE_RATE} = require('../docs/realtime-speech');
 const {createHash} = require('crypto');
 const {transcribeVideo, chapterTimeline, chapterMetadata, youtubeChapters, srt} = require('./video-captions');
@@ -8,8 +8,7 @@ const {transcribeVideo, chapterTimeline, chapterMetadata, youtubeChapters, srt} 
 // Static chapter illustrations: encode at their default native HD resolution.
 // Longer keyframe intervals reduce repeated full-image frames. The small server
 // renders one chapter at a time, with a bounded encoder thread count.
-// Rebuild older exports to include the chapter markers and companion files.
-const VIDEO_FORMAT_VERSION = 5;
+const VIDEO_FORMAT_VERSION = 6;
 const CHAPTER_PAUSE_MS = 2000;
 const VIDEO_TIMEOUT = 60 * 60 * 1000;
 const FIT_FILTER = 'scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,' +
@@ -82,11 +81,6 @@ function titleCardPrompt(intro) {
         JSON.stringify({title: intro.title, ...(intro.subtitle ? {subtitle: intro.subtitle} : {})});
 }
 
-function titleCardCacheKey(intro, coverVersion, config) {
-    return createHash('sha256').update(JSON.stringify(['openai-title-card-v1', titleCardPrompt(intro), coverVersion,
-        config.imageModel, config.imageQuality, '1280x720'])).digest('hex');
-}
-
 async function snapshot(source, target) {
     try {
         await fs.link(source, target);
@@ -149,8 +143,8 @@ async function publishVideo(file, chapters, {title, intro, chaptersFile, subtitl
         await runTool('ffmpeg', concatVideoArgs('complete.mp4', title, {captions: Boolean(python)}), dir, VIDEO_TIMEOUT);
         // Never publish a stale render if a source changed during encoding.
         await beforePublish();
-        await fs.rename(path.join(dir, 'youtube-chapters.txt'), chaptersFile);
-        if (python) await fs.rename(path.join(dir, 'captions.srt'), subtitlesFile);
+        await publishIfMissing(path.join(dir, 'youtube-chapters.txt'), chaptersFile);
+        if (python) await publishIfMissing(path.join(dir, 'captions.srt'), subtitlesFile);
         await fs.rename(path.join(dir, 'complete.mp4'), file);
     } finally {
         await fs.rm(dir, {recursive: true, force: true});
@@ -158,5 +152,5 @@ async function publishVideo(file, chapters, {title, intro, chaptersFile, subtitl
 }
 
 module.exports = {VIDEO_FORMAT_VERSION, CHAPTER_PAUSE_MS, bookIntro, introNarrationKey,
-    titleCardPrompt, titleCardCacheKey, chapterVideoArgs, concatVideoArgs, videoEncoderArgs,
+    titleCardPrompt, chapterVideoArgs, concatVideoArgs, videoEncoderArgs,
     checkVideoEncoder, publishVideo};

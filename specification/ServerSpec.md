@@ -40,14 +40,15 @@ Required files and directories:
 • stories/{slug}/chapters/NNN.md (chapter N, zero-padded)
 • stories/{slug}/chapters/NNN.jpg (illustration for chapter N, landscape by default)
 • stories/{slug}/audio/NNN.mp3 (000 is the introduction; chapters start at 001)
-• stories/{slug}/audio/.NNN-artwork.json (artwork, tag, narration and MP3 version cache)
-• stories/{slug}/audio/.zip-sources.json (audio versions included in the ZIP cache)
+• stories/{slug}/audio/.NNN-artwork.json (saved narration script and MP3 version)
 • stories/{slug}/audio/{slug}.m3u (playlist with relative links to all mp3 files)
 • stories/{slug}/audio/{slug}.zip (zip with all mp3s, generated via external zip)
 • stories/{slug}/{slug}.mp4 (on-demand audiobook video; cache rebuilt when source media changes)
+• stories/{slug}/{slug}-kapitel.txt and {slug}.srt (video companion downloads)
+• stories/{slug}/{slug}.epub (ebook export)
 • stories/{slug}/.video-sources.json (internal version signature for the MP4 cache)
-• stories/{slug}/.video-intro.pcm and .video-intro.json (internal reusable narration and its cache signature)
-• stories/{slug}/.video-title-card.jpg and .video-title-card.json (cached title card with text and its source signature)
+• stories/{slug}/.video-intro.pcm and .video-intro.json (reusable narration and its script)
+• stories/{slug}/.video-title-card.jpg (saved title card with text)
 • RSS is generated dynamically
 • stories/{slug}/cover.jpg (generated cover art from story idea)
 • stories/{slug}/characters/landscape/characterNNNName.jpg (one JPEG per outline character, with the character name rendered into the image)
@@ -123,9 +124,9 @@ Responses:
 Responses:
 • GET streams audio/NNN.mp3. Track 000 is the same title/subtitle/short-description narration used by the video introduction, reusing its cached PCM; tracks 001 onward are chapters. A single byte range returns 206, an unsatisfiable range returns 416.
 • MP3s use ID3v2.3 with title, album (book title), artist (author, default Dreamweaver Talespin), and track number. Available book covers are embedded as APIC front-cover pictures and corresponding chapter images as APIC illustrations. Track 000 embeds the book cover and has track number 0. Players may display only one of the embedded pictures. Missing illustrations are not generated just for tagging.
-• Track 000 and each chapter store available original narration in an ID3v2.3 USLT frame. With subtitleVenv configured, faster-whisper provides timing anchors from each MP3, and the same original words are stored as a timed SYLT transcription. The timestamps start at the beginning of that MP3. Tracks without a saved narration script use the available chapter text.
-• Artwork or transcript changes update cached MP3s by copying the encoded audio stream, without new narration or audio re-encoding. Timing for an existing recording is reused when only artwork changes.
-• HEAD returns headers only. Length is available once the MP3 exists; HEAD never synthesizes speech or updates tags.
+• New MP3s store available original narration in an ID3v2.3 USLT frame. With subtitleVenv configured, faster-whisper provides timing anchors and the same original words are stored as a timed SYLT transcription. The timestamps start at the beginning of that MP3.
+• Existing MP3s are served as stored, including their artwork and ID3 tags.
+• HEAD returns headers only. Length is available once the MP3 exists.
 •	404 Not Found if {slug} or chapter index invalid.
 
 2.4 RSS feed
@@ -147,14 +148,14 @@ Responses:
 • GET /stories/{slug}/audio/{slug}.m3u
 
 Responses:
-• 200 OK + audio/x-mpegurl: M3U playlist with relative filenames in the same audio directory, starting with 000.mp3 (Introduction), followed by 001.mp3, 002.mp3, etc. The HTTP and ZIP playlists have identical entries and do not depend on baseUrl. Includes #EXTM3U and #EXTINF lines with chapter titles when available.
+• 200 OK + audio/x-mpegurl: M3U playlist with relative filenames in the same audio directory, starting with 000.mp3 (Introduction), followed by 001.mp3, 002.mp3, etc. The response is generated from the current outline and is independent of baseUrl. Includes #EXTM3U and #EXTINF lines with chapter titles when available.
 • 404 Not Found if {slug} or config.json missing.
 
 2.7 Audio archive
 • GET /stories/{slug}/audio/{slug}.zip
 
 Responses:
-• 200 OK + application/zip: zip containing a relative playlist, 000.mp3 (Introduction) first, and all chapter MP3 files (001.mp3, 002.mp3, …). Legacy ZIPs are rebuilt to include the intro. Source signatures refresh archives when narration, tags, or artwork updates change the included MP3s; internal cache manifests are excluded.
+• 200 OK + application/zip: an existing archive is served as stored. A new archive contains a relative playlist, 000.mp3 (Introduction) first, and all chapter MP3 files (001.mp3, 002.mp3, …). The build uses a playlist from the current outline and saves a separate copy only if the playlist file is missing.
 • 404 Not Found if {slug} or config.json missing.
 
 2.8 Cover image
@@ -190,12 +191,13 @@ Responses:
 • The story page's Story tools include a Play video (MP4) link next to Download all audio. It opens the browser's native video player in a new tab, with playback, seeking and optional saving via browser controls; no separate generation button, admin authorization or progress polling is needed.
 • GET /stories/{slug}/{slug}.mp4 lazily generates and streams the completed video (Content-Type video/mp4, inline filename, byte ranges). If current media is cached, it is served immediately. Concurrent requests for the same story share generation; render jobs for different stories run sequentially. The client waits for complete generation before playback, like the audio archive. Generation continues if the client disconnects or the 15-minute HTTP deadline expires; retry the same URL.
 • A chapter illustration must exist for every chapter before starting; otherwise return 409 with the missing chapter numbers. Missing chapter illustrations are not automatically generated by the video job. Missing narration is generated in story order using the existing audio pipeline. Existing MP3s are reused. Progress is written to the server log.
-• The video opens with the book cover, overlaid with the title and subtitle; if the cover is missing it is generated lazily. The title, subtitle and short book description are read using the story's Realtime narration settings. Opening narration is cached by text and speech settings independently of chapter artwork. The existing cover is always edited with the configured OpenAI image model to add title and subtitle; FFmpeg does not render cover text. The separate 1280x720 title card is cached by cover version, title/subtitle and image settings, with a renderer version that invalidates older title cards; the original cover is unchanged. Opening the individual story page schedules missing or stale title-card generation in the background, sharing the job with video generation. The page itself keeps displaying the original cover. The story list requests the current cached title card via GET /stories/{slug}/list-cover.jpg, falling back to the saved original cover; this endpoint never initiates generation. Title cards and MP4s cached under the previous rendering version are regenerated lazily. Generated typography may contain errors and can be inspected in the video. Every chapter starts with its illustration and two seconds of silence before its narration, including the first chapter. Existing chapter narration is reused; artwork tags may be refreshed without re-encoding its audio.
+• The video opens with the saved title card. A missing cover is generated lazily. The server reads the title, subtitle and short description using the story's Realtime narration settings when the intro PCM is missing, then reuses that recording. When the separate 1280x720 title card is missing, the server uses the configured OpenAI image model to add the title and subtitle. The story page queues missing title-card generation in the background and displays the original cover. The story list serves the saved card via GET /stories/{slug}/list-cover.jpg and falls back to the original cover. Every chapter starts with its illustration and two seconds of silence before its narration.
 • The video shows each chapter image for its corresponding narration, in outline order. Older/non-16:9 images are fitted with black bars, never cropped or distorted. FFmpeg renders 1280x720 H.264 (24 fps, CRF 21, still-image tuning, 10-second max GOP, YUV420p) and 80 kbit/s AAC mono at 48 kHz. Per-chapter segments are concatenated without re-encoding. MP4 fast-start makes the final file suitable for upload and progressive download.
 • HEAD never generates audio or video; it returns the MP4 headers and content length only when the cache is current. For an eligible story whose render is not current, return 200 without a content length. Unknown stories return 404; missing chapter illustrations return 409.
 • The MP4 embeds navigation chapters at the rendered segment boundaries. GET /stories/{slug}/{slug}-kapitel.txt downloads timestamps and titles for the YouTube description. Short sections are combined in the text export, which notes when it contains fewer than three eligible chapters.
-• With subtitleVenv=.venv configured in server.conf, the render uses faster-whisper word timestamps from the rendered audio, including chapter pauses. The environment is resolved relative to the application installation and the server launches its bin/python directly. The subtitle wording comes from the saved narration script, or the chapter text for older recordings. Recognition supplies timing anchors, with estimated times between matches. A chapter with no source text has no captions. The selectable MP4 text track and /stories/{slug}/{slug}.srt are built from the same captions. The SRT endpoint returns 404 when subtitles are disabled. The MP4 and companion files share a render and cache, and HEAD does not start generation for any of the files.
-• The cache is valid only for the current outline, cover and chapter image/audio file versions, opening narration text/settings, and encoder format version. A fresh render publishes one replacement MP4 atomically and cleans temporary files on success or failure. A source change during rendering fails the job rather than making an outdated video available. Video FFmpeg commands have a one-hour timeout per chapter/final mux.
+• With subtitleVenv=.venv configured in server.conf, the render uses faster-whisper word timestamps from the rendered audio, including chapter pauses. The environment is resolved relative to the application installation and the server launches its bin/python directly. Subtitle wording comes from the saved narration script, or the chapter text for older chapter recordings. Recognition supplies timing anchors, with estimated times between matches. Sections without source text have no captions. The SRT endpoint returns 404 when subtitles are disabled.
+• A render creates missing SRT and YouTube chapter files from the same captions and chapter timeline it embeds. Existing companion downloads are served as stored, so they can be older than a rebuilt MP4. Remove the corresponding companion file to have the next applicable request recreate it. HEAD probes do not start a render.
+• MP4 freshness depends on the outline, title card, cover, chapter illustrations and audio, intro PCM, subtitle inputs and video format version. A fresh render checks its sources before publishing the replacement MP4 atomically and cleans temporary files on success or failure. Video FFmpeg commands have a one-hour timeout per chapter/final mux.
 
 2.12 Administrative requests
 • Story uploads and explicitly requested cover, character sheet, and chapter image generation require the configured adminToken in the X-Story-Admin-Token header. These POST requests return 401 for a missing or incorrect token and 403 if no admin token is configured.
@@ -206,6 +208,7 @@ Responses:
 
 3. Lazy generation and storage
 
+• The MP4 is the only existing story asset replaced automatically. Existing images are reused. The server can create missing named landscape character sheets from legacy numbered portraits, keeping the legacy files as references.
 • `imageQuality` and `imageSize` in `server.conf` default to `low` and `1280x720` (the smallest exact 16:9 resolution permitted by GPT Image 2: both edges divisible by 16 and at least 655,360 pixels). A story's `config.json` can override them for all newly generated JPEG artwork. If the image API requires a different resolution, FFmpeg produces the exact configured dimensions before the server publishes the file.
 • Audio generation uses the same Realtime WebSocket transport, narration prompt, 500–1000 character segmentation (preferring paragraph/sentence boundaries), and incremental transcript validation as the SPA. The default model is `gpt-realtime-2.1-mini`, voice `marin`; existing Speech API model names fall back to Realtime mini and unsupported voices fall back to marin. Every response uses conversation none. Significant transcript divergence or repetition triggers a logged response.cancel with its response ID; final transcript validation rejects omissions. Up to two retries per failed segment discard partial audio and retain completed segments. Log individual expected/spoken transcript differences immediately and a chapter-level summary of attempts, retries, suspected repetitions, validation failures and cancels, including failures. Each response supplies 24 kHz, signed 16-bit mono PCM. FFmpeg encodes the complete chapter once to variable-bitrate MP3 (LAME quality 4, `-q:a 4`) and preserves its cover and ID3 metadata. Before MP3 encoding, shorten any continuous PCM break longer than two seconds (every sample differs from its centered 100 ms moving average by at most 0.05 on the normalized -1 to +1 scale for at least one continuous second) to two seconds, including runs across segment boundaries. Preserve the surrounding samples and log the original offset, duration and time removed. Existing MP3s are not re-encoded.
 • Per-process promises share in-flight work by story, resource and chapter. Concurrent readers await the same result or error. Failed work can be retried by a subsequent request.
@@ -213,7 +216,7 @@ Responses:
 • Generate missing chapters in sequence, using prior chapter bodies for context. Normalize repeated leading title headings and descriptions on import, generation and read. Leave existing Markdown on disk untouched.
 • Generate audio in bounded chunks. FFmpeg adds tags and available artwork before the final atomic rename. The server may prefetch the following chapter.
 • Build ZIP and EPUB downloads to temporary files, then publish and reuse completed archives. The ZIP playlist uses local filenames.
-• EPUBs include the cover, saved chapter illustrations, and a Characters section for saved character sheets. The EPUB title includes the subtitle when available. The story description is stored as separate metadata. The server rebuilds a cached EPUB when its metadata or artwork changes.
+• EPUBs include the cover, saved chapter illustrations, and a Characters section for saved character sheets. The EPUB title includes the subtitle when available. The story description is stored as separate metadata. Existing EPUBs are served as stored.
 • EPUB metadata identifies Dreamweaver Talespin as the author and www.stoerr.net as the publisher. The publication date comes from the outline's generation timestamp, with the outline file's timestamp as a fallback for older stories and SPA imports.
 • Build the feed per request with the configured baseUrl or localhost and the listening port. HTTP M3U playlists use relative MP3 filenames, just like the ZIP playlist. Enclosure lengths are zero until the audio exists.
 • Import a validated version 1 story into a temporary directory, then rename it into place. Duplicate or concurrent imports return 409. Use a new slug for a new version.

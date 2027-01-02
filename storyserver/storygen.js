@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
-const {createHash, randomBytes} = require('crypto');
+const {randomBytes} = require('crypto');
 const {callChatCompletions, textToSpeech, generateImage, normalizeSpeechModel, normalizeSpeechVoice, DEFAULT_TTS_MODEL, DEFAULT_VOICE} = require('./openai');
-const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3, retagMp3} = require('./media');
-const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt, titleCardCacheKey,
+const {playlist, audioResponse, mediaResponse, runTool, canRenderImageCaption, publishImage, publishMp3, publishIfMissing} = require('./media');
+const {VIDEO_FORMAT_VERSION, bookIntro, introNarrationKey, titleCardPrompt,
     checkVideoEncoder, publishVideo} = require('./video');
 const {mp3SubtitleCues} = require('./video-captions');
 const normalizeChapterBody = require('../docs/chapter-body');
@@ -105,18 +105,15 @@ function pathForStory(baseDir, slug) {
         },
         audioArtworkCache: index => path.join(audioDir, '.' + String(index).padStart(3, '0') + '-artwork.json'),
         zipFile: path.join(audioDir, slug + '.zip'),
-        zipCache: path.join(audioDir, '.zip-sources.json'),
         playlistFile: path.join(audioDir, slug + '.m3u'),
         epubFile: path.join(storyDir, slug + '.epub'),
-        epubArtworkCache: path.join(storyDir, '.epub-artwork.json'),
         videoFile: path.join(storyDir, slug + '.mp4'),
         videoChapters: path.join(storyDir, slug + '-kapitel.txt'),
         videoSubtitles: path.join(storyDir, slug + '.srt'),
         videoCache: path.join(storyDir, '.video-sources.json'),
         videoIntroAudio: path.join(storyDir, '.video-intro.pcm'),
         videoIntroCache: path.join(storyDir, '.video-intro.json'),
-        videoTitleCard: path.join(storyDir, '.video-title-card.jpg'),
-        videoTitleCardCache: path.join(storyDir, '.video-title-card.json')
+        videoTitleCard: path.join(storyDir, '.video-title-card.jpg')
     };
 }
 
@@ -515,11 +512,11 @@ async function ensureChaptersThrough(n, slug, paths, outline, storyConfig) {
 }
 
 async function audioArtwork(paths, index) {
-    const coverVersion = await getImageVersion(paths.cover);
-    const illustrationVersion = index ? await getImageVersion(paths.chapterImage(index)) : null;
-    return {cover: coverVersion ? paths.cover : null,
-        illustration: illustrationVersion ? paths.chapterImage(index) : null,
-        versions: [coverVersion, illustrationVersion]};
+    const illustration = index ? paths.chapterImage(index) : null;
+    return {
+        cover: await fileExists(paths.cover) ? paths.cover : null,
+        illustration: illustration && await fileExists(illustration) ? illustration : null
+    };
 }
 
 async function readOptionalJson(file) {
@@ -538,86 +535,47 @@ async function chapterNarrationText(paths, index, outline) {
     }
 }
 
-function recordedIntroKey(recording) {
-    if (recording?.introKey) return recording.introKey;
-    try {
-        return JSON.parse(recording?.narration || 'null')?.key;
-    } catch {
-        return null;
-    }
-}
-
 async function ensureAudio(index, slug, paths, outline, config) {
     const file = paths.audioFile(index);
     return generateOnce('audio:' + paths.base + ':' + index, async () => {
+        if (await fileExists(file)) return;
         await ensureDir(paths.audioDir);
-        const previous = await readOptionalJson(paths.audioArtworkCache(index));
-        const existing = await getImageVersion(file);
-        const recording = previous?.version === existing ? previous : null;
+        // Detect missing tooling before incurring generation charges.
+        await runTool('ffmpeg', ['-version'], paths.audioDir);
+        if (!await fileExists(paths.cover)) backgroundGenerateCover(slug, paths, config, outline);
         const intro = index === 0 ? bookIntro(outline, config, slug) : null;
-        // Keep the text used to synthesize this recording when replacing only its tags.
-        let narrationText = recording?.narrationText;
         const metadata = {...config, title: outline.title || config.title || slug,
             trackTitle: index === 0 ? (intro.title + ' - Introduction') :
                 (outline.chapters[index - 1].chaptertitle || outline.chapters[index - 1].title || 'Chapter ' + index)};
-        const introKey = intro ? introNarrationKey(intro, config) : null;
-        const previousIntroKey = intro ? recordedIntroKey(recording) : null;
-        const encode = !existing || Boolean(previousIntroKey && previousIntroKey !== introKey);
-        let artwork = await audioArtwork(paths, index);
         let buffers;
-        if (encode) {
-            // Detect missing tooling before incurring generation charges.
-            await runTool('ffmpeg', ['-version'], paths.audioDir);
-            if (!artwork.cover) backgroundGenerateCover(slug, paths, config, outline);
-            if (index === 0) {
-                await ensureVideoIntro(slug, paths, config, {intro, introKey});
-                buffers = [await fs.promises.readFile(paths.videoIntroAudio)];
-                narrationText = intro.text;
-            } else {
-                if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
-                narrationText = await chapterNarrationText(paths, index, outline);
-                if (!narrationText) throw new Error('Missing narration text for chapter ' + index);
-                logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
-                buffers = await textToSpeech(narrationText, {model: config.ttsModel, voice: config.voice,
-                    instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
-            }
-            // Artwork may have finished generating while narration was prepared.
-            artwork = await audioArtwork(paths, index);
-        }
-
-        const text = narrationText ?? (intro ? intro.text : await chapterNarrationText(paths, index, outline));
-        const language = outline.language || config.language;
-        const textKey = text?.trim() ? createHash('sha256').update(JSON.stringify([text, language])).digest('hex') : null;
-        const python = textKey ? config.subtitlePython : '';
-        const cacheKey = JSON.stringify({format: 2, artwork: artwork.versions,
-            title: metadata.trackTitle, album: metadata.title, artist: metadata.author || '', textKey, python});
-        if (!encode && recording?.key === cacheKey) return;
-        // A legacy recording can lack both the original text and the artwork.
-        if (!encode && !recording && !textKey && !artwork.cover && !artwork.illustration) return;
-
-        const cachedTiming = recording?.timing;
-        let timing = !encode && cachedTiming?.textKey === textKey &&
-            (!python || cachedTiming.python === python) ? cachedTiming : null;
-        if (textKey) {
-            metadata.transcript = {text, language, async getCues(tagged, dir) {
-                if (!timing && python) {
-                    logInfo('Aligning MP3 transcript for track ' + index + ' of story ' + slug);
-                    const cues = await mp3SubtitleCues(python, tagged, text, language, dir);
-                    timing = {textKey, python, cues};
-                }
-                return timing?.cues;
-            }};
-        }
-        if (encode) {
-            await publishMp3(file, buffers, index, metadata, artwork.cover, artwork.illustration);
-            logInfo('Finished audio for track ' + index + ' of story ' + slug);
+        let narrationText;
+        if (intro) {
+            narrationText = await ensureVideoIntro(slug, paths, config, intro);
+            buffers = [await fs.promises.readFile(paths.videoIntroAudio)];
         } else {
-            logInfo('Updating MP3 tags for track ' + index + ' of story ' + slug);
-            await retagMp3(file, index, metadata, artwork.cover, artwork.illustration);
+            if (!await fileExists(paths.chapterFile(index))) await ensureChaptersThrough(index, slug, paths, outline, config);
+            narrationText = await chapterNarrationText(paths, index, outline);
+            if (!narrationText) throw new Error('Missing narration text for chapter ' + index);
+            logInfo('Generating audio for chapter ' + index + ' of story ' + slug);
+            buffers = await textToSpeech(narrationText, {model: config.ttsModel, voice: config.voice,
+                instructions: config.ttsInstructions, label: slug + ' chapter ' + index});
         }
+        if (narrationText?.trim()) {
+            const language = outline.language || config.language;
+            metadata.transcript = {text: narrationText, language};
+            if (config.subtitlePython) {
+                metadata.transcript.getCues = (tagged, dir) => {
+                    logInfo('Aligning MP3 transcript for track ' + index + ' of story ' + slug);
+                    return mp3SubtitleCues(config.subtitlePython, tagged, narrationText, language, dir);
+                };
+            }
+        }
+        const {cover, illustration} = await audioArtwork(paths, index);
+        await publishMp3(file, buffers, index, metadata, cover, illustration);
         await writeFileAtomic(paths.audioArtworkCache(index), JSON.stringify({
-            key: cacheKey, version: await getImageVersion(file), introKey, narrationText, timing
+            version: await getImageVersion(file), narrationText
         }), 'utf8');
+        logInfo('Finished audio for track ' + index + ' of story ' + slug);
     });
 }
 
@@ -703,8 +661,10 @@ async function serveChapterAudio(slug, chapterIndex, serverConfig, method, range
     return audioResponse(paths.audioFile(chapterIndex), method, range);
 }
 
-async function ensureZip(slug, paths, outline, storyConfig) {
+async function ensureZip(slug, paths, storyConfig) {
     return generateOnce('zip:' + paths.base, async () => {
+        if (await fileExists(paths.zipFile)) return paths.zipFile;
+        const {outline} = await ensureOutline(slug, paths, storyConfig);
         await ensureDir(paths.audioDir);
         await runTool('zip', ['-v'], paths.audioDir);
         const names = [];
@@ -712,29 +672,17 @@ async function ensureZip(slug, paths, outline, storyConfig) {
             await ensureAudio(i, slug, paths, outline, storyConfig);
             names.push(path.basename(paths.audioFile(i)));
         }
-        const audioNames = [...names];
-        const signature = async () => JSON.stringify({format: 1,
-            outline: await getImageVersion(paths.outline),
-            audio: await Promise.all(audioNames.map(name => getImageVersion(path.join(paths.audioDir, name))))});
-        const current = await signature();
-        const previous = await fs.promises.readFile(paths.zipCache, 'utf8').catch(error => {
-            if (error.code === 'ENOENT') return null;
-            throw error;
-        });
-        if (previous === current && await fileExists(paths.zipFile)) return paths.zipFile;
-        await writeFileAtomic(paths.playlistFile, playlist(outline), 'utf8');
-        names.push(path.basename(paths.playlistFile));
-        const tmp = paths.zipFile + '.tmp.zip';
+        const staging = await fs.promises.mkdtemp(path.join(paths.audioDir, '.zip-'));
         try {
-            await fs.promises.rm(tmp, {force: true});
-            await runTool('zip', ['-q', '-0', tmp, ...names], paths.audioDir);
-            // The archive must describe the same audio versions it was built from.
-            if (await signature() !== current) throw new Error('Audio changed during archive generation; retry');
-            await fs.promises.rename(tmp, paths.zipFile);
-            await writeFileAtomic(paths.zipCache, current, 'utf8');
+            const stagedPlaylist = path.join(staging, path.basename(paths.playlistFile));
+            const archive = path.join(staging, path.basename(paths.zipFile));
+            await fs.promises.writeFile(stagedPlaylist, playlist(outline), 'utf8');
+            await runTool('zip', ['-q', '-0', '-j', archive, ...names, stagedPlaylist], paths.audioDir);
+            await publishIfMissing(stagedPlaylist, paths.playlistFile);
+            await publishIfMissing(archive, paths.zipFile);
             return paths.zipFile;
         } finally {
-            await fs.promises.rm(tmp, {force: true});
+            await fs.promises.rm(staging, {recursive: true, force: true});
         }
     });
 }
@@ -886,44 +834,31 @@ function buildEpubOpf(identifier, outline, metadata, images, hasCharacters) {
 }
 
 async function collectEpubArtwork(paths, outline) {
-    const cover = await getImageVersion(paths.cover);
     const chapters = await Promise.all(outline.chapters.map(async (_, index) => {
         const file = paths.chapterImage(index + 1);
-        const version = await getImageVersion(file);
-        return version ? {file, version} : null;
+        return await fileExists(file) ? file : null;
     }));
     const sheets = await Promise.all(storyCharacters(outline).map(async (character, index) => {
         const number = index + 1;
         let file = path.join(paths.charactersDir, characterSheetFilename(number, character.name));
-        let version = await getImageVersion(file);
-        if (!version) {
+        if (!await fileExists(file)) {
             file = paths.legacyCharacterSheet(number);
-            version = await getImageVersion(file);
+            if (!await fileExists(file)) return null;
         }
-        return version ? {...character, file, version, number} : null;
+        return {...character, file, number};
     }));
-    return {cover, chapters, sheets: sheets.filter(Boolean)};
+    return {chapters, sheets: sheets.filter(Boolean)};
 }
 
-async function ensureEpub(slug, paths, outline, storyConfig) {
+async function ensureEpub(slug, paths, storyConfig) {
     return generateOnce('epub:' + slug, async () => {
+        if (await fileExists(paths.epubFile)) return paths.epubFile;
+        const {outline} = await ensureOutline(slug, paths, storyConfig);
         const metadata = await epubMetadata(outline, storyConfig, paths.outline);
-        let artwork = await collectEpubArtwork(paths, outline);
-        const serialize = () => JSON.stringify({format: 3, metadata, artwork});
-        if (await fileExists(paths.epubFile)) {
-            const previous = await fs.promises.readFile(paths.epubArtworkCache, 'utf8').catch(error => {
-                if (error.code === 'ENOENT') return null;
-                throw error;
-            });
-            if (previous === serialize()) return paths.epubFile;
-        }
         try {
-            if (!artwork.cover) {
-                await ensureCover(slug, paths, storyConfig, outline);
-                artwork = await collectEpubArtwork(paths, outline);
-            }
+            if (!await fileExists(paths.cover)) await ensureCover(slug, paths, storyConfig, outline);
+            const artwork = await collectEpubArtwork(paths, outline);
             await buildEpub(slug, paths, outline, storyConfig, metadata, artwork);
-            await writeFileAtomic(paths.epubArtworkCache, serialize(), 'utf8');
             return paths.epubFile;
         } finally {
             await fs.promises.rm(paths.epubDir, {recursive: true, force: true});
@@ -1000,7 +935,7 @@ async function buildEpub(slug, paths, outline, storyConfig, metadata, artwork) {
         const chapterTitle = chapterInfo.chaptertitle || chapterInfo.title || ('Chapter ' + idx);
         const description = (chapterInfo.chaptershortdescription || chapterInfo.description || '').trim();
         const asset = artwork.chapters[j];
-        const image = asset ? await embedImage(asset.file, 'chapter-art-' + idx, 'chapter-' + padded, true) : null;
+        const image = asset ? await embedImage(asset, 'chapter-art-' + idx, 'chapter-' + padded, true) : null;
         const markdown = await fs.promises.readFile(paths.chapterFile(idx), 'utf8');
         const cleaned = normalizeChapterBody(markdown, chapterTitle, description);
         const body = [
@@ -1036,7 +971,7 @@ async function buildEpub(slug, paths, outline, storyConfig, metadata, artwork) {
     const tmp = path.join(paths.epubDir, 'book.epub');
     await runTool('zip', ['-q', '-X0', tmp, 'mimetype'], paths.epubDir);
     await runTool('zip', ['-q', '-X9', '-r', tmp, 'META-INF', 'OEBPS'], paths.epubDir);
-    await fs.promises.rename(tmp, paths.epubFile);
+    await publishIfMissing(tmp, paths.epubFile);
     logInfo('Finished epub for story ' + slug);
 }
 
@@ -1309,8 +1244,11 @@ let videoQueue = Promise.resolve();
 
 async function collectVideoSources(paths, outline, config, slug) {
     const intro = bookIntro(outline, config, slug);
-    const introKey = introNarrationKey(intro, config);
     const coverVersion = await getImageVersion(paths.cover);
+    const introAudioVersion = await getImageVersion(paths.videoIntroAudio);
+    const introText = config.subtitlePython && introAudioVersion
+        ? await recordedVideoIntroText(paths, intro, config, introAudioVersion)
+        : null;
     const chapters = await Promise.all(outline.chapters.map(async (chapter, i) => {
         const image = paths.chapterImage(i + 1);
         const audio = paths.audioFile(i + 1);
@@ -1332,13 +1270,14 @@ async function collectVideoSources(paths, outline, config, slug) {
     return {
         chapters,
         intro: {...intro, image: paths.cover, audio: paths.videoIntroAudio},
-        introKey,
+        introText,
         coverVersion,
         subtitles: Boolean(config.subtitlePython),
         missingImages: chapters.flatMap((chapter, i) => chapter.imageVersion ? [] : [i + 1]),
         missingAudio: chapters.flatMap((chapter, i) => chapter.audioVersion ? [] : [i + 1]),
         signature: JSON.stringify({format: VIDEO_FORMAT_VERSION, outline: await getImageVersion(paths.outline),
-            cover: coverVersion, intro: introKey, introAudio: await getImageVersion(paths.videoIntroAudio),
+            cover: coverVersion, titleCard: await getImageVersion(paths.videoTitleCard),
+            title: intro.title, introAudio: introAudioVersion, introText,
             subtitles: config.subtitlePython || '', language: outline.language || config.language,
             sources: chapters.map(({imageVersion, audioVersion, textVersion}) => [imageVersion, audioVersion, textVersion])})
     };
@@ -1363,59 +1302,50 @@ function requireVideoImages(sources) {
     }
 }
 
-async function ensureVideoIntro(slug, paths, config, sources) {
+async function recordedVideoIntroText(paths, intro, config, version) {
+    const recorded = await readOptionalJson(paths.videoIntroCache);
+    if (recorded?.version !== version) return null;
+    if (typeof recorded.narrationText === 'string') return recorded.narrationText;
+    // Older entries identify the original text by the narration key alone.
+    return recorded.key === introNarrationKey(intro, config) ? intro.text : null;
+}
+
+async function ensureVideoIntro(slug, paths, config, intro) {
     return generateOnce('video-intro:' + paths.base, async () => {
-        const previous = await fs.promises.readFile(paths.videoIntroCache, 'utf8').catch(error => {
-            if (error.code === 'ENOENT') return null;
-            throw error;
-        });
         const version = await getImageVersion(paths.videoIntroAudio);
-        if (version && previous === JSON.stringify({key: sources.introKey, version})) return;
+        if (version) return recordedVideoIntroText(paths, intro, config, version);
         await runTool('ffmpeg', ['-version'], paths.base);
         logInfo('Generating video introduction for ' + slug);
-        const buffers = await textToSpeech(sources.intro.text, {model: config.ttsModel, voice: config.voice,
+        const buffers = await textToSpeech(intro.text, {model: config.ttsModel, voice: config.voice,
             instructions: config.ttsInstructions, label: slug + ' video introduction'});
         await writeFileAtomic(paths.videoIntroAudio, Buffer.concat(buffers));
         await writeFileAtomic(paths.videoIntroCache, JSON.stringify({
-            key: sources.introKey, version: await getImageVersion(paths.videoIntroAudio)
+            version: await getImageVersion(paths.videoIntroAudio), narrationText: intro.text
         }), 'utf8');
+        return intro.text;
     });
 }
 
-async function currentVideoTitleCard(paths, intro, coverVersion, config) {
-    if (!coverVersion) return null;
-    const key = titleCardCacheKey(intro, coverVersion, config);
-    const previous = await fs.promises.readFile(paths.videoTitleCardCache, 'utf8').catch(error => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-    });
-    const version = await getImageVersion(paths.videoTitleCard);
-    return version && previous === JSON.stringify({key, version}) ? paths.videoTitleCard : null;
-}
-
-async function ensureVideoTitleCard(slug, paths, config, sources) {
+async function ensureVideoTitleCard(slug, paths, config, {intro, coverVersion}) {
     // The story page and video request can arrive concurrently.
-    await generateOnce('video-title-card:' + paths.base, async () => {
-        const cached = await currentVideoTitleCard(paths, sources.intro, sources.coverVersion, config);
-        if (cached) return cached;
-        const key = titleCardCacheKey(sources.intro, sources.coverVersion, config);
-        if (await getImageVersion(paths.cover) !== sources.coverVersion)
+    return generateOnce('video-title-card:' + paths.base, async () => {
+        if (await fileExists(paths.videoTitleCard)) return paths.videoTitleCard;
+        const cover = await fs.promises.readFile(paths.cover);
+        if (await getImageVersion(paths.cover) !== coverVersion)
             throw new Error('Book cover changed during title card preparation; retry');
         logInfo('Generating video title card with OpenAI for ' + slug);
-        const cover = await fs.promises.readFile(paths.cover);
-        await generateStoryImage(paths.videoTitleCard, titleCardPrompt(sources.intro),
-            {...config, imageSize: '1280x720'}, [cover]);
-        if (await getImageVersion(paths.cover) !== sources.coverVersion)
-            throw new Error('Book cover changed during title card generation; retry');
-        await writeFileAtomic(paths.videoTitleCardCache, JSON.stringify({
-            key, version: await getImageVersion(paths.videoTitleCard)
-        }), 'utf8');
+        const staging = await fs.promises.mkdtemp(path.join(paths.base, '.title-card-'));
+        try {
+            const image = path.join(staging, 'card.jpg');
+            await generateStoryImage(image, titleCardPrompt(intro), {...config, imageSize: '1280x720'}, [cover]);
+            if (await getImageVersion(paths.cover) !== coverVersion)
+                throw new Error('Book cover changed during title card generation; retry');
+            await publishIfMissing(image, paths.videoTitleCard);
+        } finally {
+            await fs.promises.rm(staging, {recursive: true, force: true});
+        }
         return paths.videoTitleCard;
     });
-    const card = await currentVideoTitleCard(paths, sources.intro, sources.coverVersion, config);
-    if (!card || await getImageVersion(paths.cover) !== sources.coverVersion)
-        throw new Error('Book title card changed during preparation; retry');
-    return card;
 }
 
 function backgroundGenerateVideoTitleCard(slug, paths, config, outline) {
@@ -1440,7 +1370,7 @@ function ensureStoryVideo(slug, paths, config) {
             await checkVideoEncoder(paths.base, config.subtitlePython);
             if (!initial.coverVersion) await ensureCover(slug, paths, config, outline);
             await ensureAudio(0, slug, paths, outline, config);
-            await ensureVideoIntro(slug, paths, config, initial);
+            await ensureVideoIntro(slug, paths, config, initial.intro);
             for (let i = 1; i <= outline.chapters.length; i++) {
                 await ensureAudio(i, slug, paths, outline, config);
                 logInfo('Video audio ready for chapter ' + i + '/' + outline.chapters.length + ' of ' + slug);
@@ -1448,10 +1378,14 @@ function ensureStoryVideo(slug, paths, config) {
             const currentOutline = await loadOutline(paths);
             if (JSON.stringify(currentOutline) !== JSON.stringify(outline))
                 throw new Error('Story outline changed during video preparation; retry');
+            const coverVersion = await getImageVersion(paths.cover);
+            if (!coverVersion) throw new Error('Book cover unavailable');
+            const titleCard = await ensureVideoTitleCard(slug, paths, config, {intro: initial.intro, coverVersion});
             const sources = await collectVideoSources(paths, currentOutline, config, slug);
             requireVideoImages(sources);
-            if (sources.missingAudio.length || !sources.coverVersion) throw new Error('Video source media unavailable');
-            const titleCard = await ensureVideoTitleCard(slug, paths, config, sources);
+            if (sources.missingAudio.length) throw new Error('Video source audio unavailable');
+            if (sources.coverVersion !== coverVersion)
+                throw new Error('Book cover changed during video preparation; retry');
             if (config.subtitlePython) {
                 for (const [i, chapter] of sources.chapters.entries()) {
                     if (chapter.text !== undefined) continue;
@@ -1465,7 +1399,7 @@ function ensureStoryVideo(slug, paths, config) {
             logInfo('Rendering video introduction for ' + slug);
             await publishVideo(paths.videoFile, sources.chapters, {
                 title: sources.intro.title,
-                intro: {...sources.intro, titleCard},
+                intro: {...sources.intro, text: sources.introText, titleCard},
                 chaptersFile: paths.videoChapters,
                 subtitlesFile: paths.videoSubtitles,
                 python: config.subtitlePython,
@@ -1511,12 +1445,14 @@ async function serveStoryVideo(slug, serverConfig, method, range, response, asse
     config.slug = slug;
     config.storiesDir = baseDir;
     try {
-        const sources = await collectVideoSources(paths, outline, config, slug);
-        requireVideoImages(sources);
-        if (!await videoIsCurrent(paths, sources)) {
-            // HEAD must not trigger paid generation or claim a length for an outdated file.
-            if (method === 'HEAD') return {statusCode: 200, headers};
-            await ensureStoryVideo(slug, paths, config);
+        if (asset === 'video' || !await fileExists(file)) {
+            const sources = await collectVideoSources(paths, outline, config, slug);
+            requireVideoImages(sources);
+            if (!await videoIsCurrent(paths, sources)) {
+                // HEAD must not trigger paid generation or claim a length for an outdated file.
+                if (method === 'HEAD') return {statusCode: 200, headers};
+                await ensureStoryVideo(slug, paths, config);
+            }
         }
         if (response && (response.destroyed || response.writableEnded)) return;
         const result = await mediaResponse(file, method, range, type);
@@ -1540,9 +1476,7 @@ async function serveZip(slug, serverConfig) {
     storyConfig.slug = slug;
     storyConfig.storiesDir = baseDir;
 
-    const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    const outline = outlineResult.outline;
-    const file = await ensureZip(slug, paths, outline, storyConfig);
+    const file = await ensureZip(slug, paths, storyConfig);
     return buildZipResponse(fs.createReadStream(file));
 }
 
@@ -1555,9 +1489,7 @@ async function serveEpub(slug, serverConfig) {
     storyConfig.slug = slug;
     storyConfig.storiesDir = baseDir;
 
-    const outlineResult = await ensureOutline(slug, paths, storyConfig);
-    const outline = outlineResult.outline;
-    const file = await ensureEpub(slug, paths, outline, storyConfig);
+    const file = await ensureEpub(slug, paths, storyConfig);
     return buildEpubResponse(fs.createReadStream(file));
 }
 
@@ -1585,14 +1517,10 @@ async function serveCoverImage(slug, serverConfig, method) {
 // and keep cover.jpg (including its regeneration controls) unchanged.
 async function serveListCover(slug, serverConfig, method) {
     const paths = pathForStory(serverConfig.storiesDir || STORIES_DIR, slug);
-    const raw = await loadStoryConfig(paths);
-    if (!raw) return buildMissing();
-    const coverVersion = await getImageVersion(paths.cover);
-    if (!coverVersion) return buildMissing();
-    const outline = await loadOutline(paths);
-    const config = normalizeStoryConfig(raw, serverConfig);
-    const modified = await currentVideoTitleCard(paths, bookIntro(outline || {}, config, slug), coverVersion, config);
-    const buffer = await fs.promises.readFile(modified || paths.cover);
+    if (!await fileExists(paths.config)) return buildMissing();
+    const file = await fileExists(paths.videoTitleCard) ? paths.videoTitleCard : paths.cover;
+    if (!await fileExists(file)) return buildMissing();
+    const buffer = await fs.promises.readFile(file);
     const response = buildImageResponse(buffer);
     response.headers['Cache-Control'] = 'no-cache';
     if (method === 'HEAD') response.body = undefined;
@@ -2358,7 +2286,7 @@ async function listStories(baseDir) {
             slug: slug,
             title: outline?.title || conf.title || slug,
             subtitle: outline?.subtitle || conf.subtitle || '',
-            coverReady: await fileExists(p.cover),
+            coverReady: await fileExists(p.videoTitleCard) || await fileExists(p.cover),
             outlineReady: Boolean(outline)
         });
     }
